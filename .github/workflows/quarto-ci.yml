@@ -1,0 +1,41 @@
+name: Quarto CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarto-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Quarto
+        uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: '1.9.37'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate verification CLI syntax
+        run: python3 -m py_compile .agents/skills/verify-sisengai/scripts/verify_sisengai.py
+
+      - name: Render Quarto site
+        run: quarto render
+
+      - name: Run static verification doctor
+        run: python3 .agents/skills/verify-sisengai/scripts/verify_sisengai.py doctor --static-only
+
+      - name: Run static link and rendered output checks
+        run: python3 .agents/skills/verify-sisengai/scripts/verify_sisengai.py check --static-only
