@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import email.utils
 import os
+import shutil
 import smtplib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -242,15 +244,10 @@ class ContactEmailTests(unittest.TestCase):
             },
         )
         payload = call_args.kwargs["json"]
-        self.assertEqual(
-            payload["from"],
-            email.utils.formataddr(("Alice Smith (SisengAI Contact)", "forms@sisengai.com")),
-        )
+        # Resend JSON payload uses raw (quoted) display names, not RFC 2047 encoded words
+        self.assertEqual(payload["from"], '"Alice Smith (SisengAI Contact)" <forms@sisengai.com>')
         self.assertEqual(payload["to"], ["ricky.macharm+website@sisengai.com"])
-        self.assertEqual(
-            payload["reply_to"],
-            email.utils.formataddr(("Alice Smith", "alice@example.com")),
-        )
+        self.assertEqual(payload["reply_to"], '"Alice Smith" <alice@example.com>')
         self.assertEqual(payload["subject"], "[SisengAI contact] Alice Smith — Client research assistant")
         self.assertIn("Looking to automate weekly client briefings.", payload["text"])
 
@@ -429,6 +426,76 @@ class ContactEmailTests(unittest.TestCase):
             self.assertNotIn("\n", payload[field])
             self.assertFalse(any(ord(ch) < 32 or ord(ch) == 127 for ch in payload[field]))
         self.assertEqual(payload["to"], ["ricky.macharm+website@sisengai.com"])
+
+    @patch("app.smtplib.SMTP")
+    @patch("app.requests.post")
+    def test_resend_payload_keeps_utf8_display_name_raw(
+        self, mock_post: MagicMock, mock_smtp_cls: MagicMock
+    ) -> None:
+        """Resend accepts UTF-8 in JSON, so non-ASCII names must not be RFC 2047 encoded."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_post.return_value = mock_resp
+
+        with patch.dict(os.environ, BASE_RESEND_ENV, clear=True):
+            chatbot_app.send_contact_email(
+                "Jörg Müller",
+                "joerg@example.com",
+                "Anfrage",
+                "Bitte um ein Angebot für ein Kunden-Dashboard.",
+            )
+
+        payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(payload["from"], '"Jörg Müller (SisengAI Contact)" <forms@sisengai.com>')
+        self.assertEqual(payload["reply_to"], '"Jörg Müller" <joerg@example.com>')
+        self.assertNotIn("=?", payload["from"])
+        self.assertNotIn("=?", payload["reply_to"])
+        self.assertEqual(payload["subject"], "[SisengAI contact] Jörg Müller — Anfrage")
+
+    @patch("app.smtplib.SMTP")
+    @patch("app.requests.post")
+    def test_resend_display_name_cannot_break_out_of_quotes(
+        self, mock_post: MagicMock, mock_smtp_cls: MagicMock
+    ) -> None:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_post.return_value = mock_resp
+
+        with patch.dict(os.environ, BASE_RESEND_ENV, clear=True):
+            chatbot_app.send_contact_email(
+                'Mallory" <attacker@evil.com>',
+                "mallory@example.com",
+                "Hi",
+                "Message body here.",
+            )
+
+        payload = mock_post.call_args.kwargs["json"]
+        # Exactly the two quoting quotes around the display name — no breakout
+        self.assertEqual(payload["from"].count('"'), 2)
+        self.assertTrue(payload["from"].endswith("<forms@sisengai.com>"))
+        self.assertEqual(payload["reply_to"].count('"'), 2)
+        self.assertTrue(payload["reply_to"].endswith("<mallory@example.com>"))
+
+    def test_module_import_survives_empty_or_invalid_smtp_port_env(self) -> None:
+        """Importing chatbot/app.py must not crash when SMTP port env is empty/non-numeric
+        (e.g. a Resend-only deploy that clears the SMTP vars)."""
+        env = dict(os.environ)
+        env["CHATBOT_DATA"] = _TEST_DATA_DIR
+        for bad_port in ("", "not-a-port"):
+            env["SISENGAI_CONTACT_SMTP_PORT"] = bad_port
+            proc = subprocess.run(
+                [sys.executable, "-c", "import app"],
+                cwd=str(CHATBOT_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"import failed with port={bad_port!r}: {proc.stderr}")
+
+
+def tearDownModule() -> None:
+    shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
 
 
 if __name__ == "__main__":

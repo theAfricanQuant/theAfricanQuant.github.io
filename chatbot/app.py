@@ -107,7 +107,11 @@ ADMIN_KEY = os.environ.get("CHATBOT_ADMIN_KEY", "")
 # ---- contact-form email (POST /contact) --------------------------------
 
 SMTP_HOST = os.environ.get("SISENGAI_CONTACT_SMTP_HOST", "smtp.gmail.com")
-SMTP_PORT = int(os.environ.get("SISENGAI_CONTACT_SMTP_PORT", "587"))
+try:
+    SMTP_PORT = int(os.environ.get("SISENGAI_CONTACT_SMTP_PORT") or "587")
+except ValueError:
+    # Import-time fallback only; _contact_email_config() re-validates at call time.
+    SMTP_PORT = 587
 SMTP_USERNAME = os.environ.get("SISENGAI_CONTACT_SMTP_USERNAME", "")
 SMTP_PASSWORD = os.environ.get("SISENGAI_CONTACT_SMTP_PASSWORD", "")
 CONTACT_FROM = os.environ.get("SISENGAI_CONTACT_FROM", SMTP_USERNAME)
@@ -279,6 +283,18 @@ def _send_via_smtp(
         raise RuntimeError(f"SMTP delivery failed ({type(exc).__name__})") from exc
 
 
+def _formataddr_raw(display: str, addr: str) -> str:
+    """RFC 5322 address whose display name stays raw UTF-8.
+
+    email.utils.formataddr RFC-2047-encodes non-ASCII display names, which is
+    correct for SMTP but shows up as encoded words in JSON APIs (Resend) that
+    accept UTF-8 directly. Quote the display name after stripping characters
+    that could break out of the quoted-string.
+    """
+    safe = display.replace("\\", "").replace('"', "").strip() or "SisengAI Contact"
+    return f'"{safe}" <{addr}>'
+
+
 def send_contact_email(name: str, email: str, subject: str, message: str) -> None:
     """Send the contact-form email via Resend API (when RESEND_API_KEY is set) or Gmail SMTP STARTTLS."""
     cfg = _contact_email_config()
@@ -318,9 +334,10 @@ def send_contact_email(name: str, email: str, subject: str, message: str) -> Non
     if use_resend:
         _send_via_resend(
             api_key=cfg["resend_api_key"],
-            from_header=from_header,
+            # JSON API: raw UTF-8 display names, not RFC 2047 encoded words.
+            from_header=_formataddr_raw(f"{clean_name} (SisengAI Contact)", from_addr),
             to_addr=to_addr,
-            reply_to_header=reply_to_header,
+            reply_to_header=_formataddr_raw(clean_name, clean_email),
             subject_header=subject_header,
             body=body,
         )
