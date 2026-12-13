@@ -512,6 +512,18 @@ class TestCLIFlagsAndTabCleanup(unittest.TestCase):
                     {"browserPageId": "prior-blank", "url": "about:blank"},
                     {"browserPageId": "unrelated-tab-opened-concurrently", "url": "about:blank"},
                     {"browserPageId": "same-host-no-token", "url": "http://127.0.0.1:45678/other.html"},
+                    {
+                        "browserPageId": "off-path-query-token",
+                        "url": f"http://127.0.0.1:45678/unrelated.html?trace={tab.session_token}",
+                    },
+                    {
+                        "browserPageId": "other-host-marker-path",
+                        "url": f"http://example.com{vs.INIT_PATH}/{tab.session_token}",
+                    },
+                    {
+                        "browserPageId": "other-port-marker-path",
+                        "url": f"http://127.0.0.1:456780{vs.INIT_PATH}/{tab.session_token}",
+                    },
                     {"browserPageId": "our-orphan", "url": tab.init_url},
                 ]
             },

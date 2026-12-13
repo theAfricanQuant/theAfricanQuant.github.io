@@ -853,10 +853,21 @@ class OrcaHeadlessTab:
         except Exception as exc:
             return None, str(exc)
 
-    def _find_owned_tab_ids(self) -> tuple[list[str], bool, str | None]:
-        """Identify currently open Orca tabs owned strictly by exact page_id or exact session_token.
+    def _matches_init_url(self, url: str) -> bool:
+        """Return True only when url matches this run's exact init authority and marker path."""
+        parts = urlsplit(url or "")
+        expected = urlsplit(self.init_url)
+        return (
+            _authority_tuple(url or "") == _authority_tuple(self.init_url)
+            and parts.path == expected.path
+            and not parts.query
+            and not parts.fragment
+        )
 
-        Never matches unrelated about:blank tabs or generic server-prefix tabs.
+    def _find_owned_tab_ids(self) -> tuple[list[str], bool, str | None]:
+        """Identify currently open Orca tabs owned strictly by exact page_id or exact init URL.
+
+        Never matches unrelated about:blank tabs, off-path query strings, or other hosts/ports.
         Returns (owned_ids, inventory_ok, inventory_error).
         """
         tabs, inv_err = self._list_tabs()
@@ -884,7 +895,7 @@ class OrcaHeadlessTab:
             if not tid:
                 continue
             url = str(tab.get("url") or "")
-            if self.session_token in url:
+            if self._matches_init_url(url):
                 _add(tid)
 
         return owned, True, None
