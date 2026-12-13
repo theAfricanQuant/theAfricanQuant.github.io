@@ -1,105 +1,92 @@
 ---
-title: "Services"
-description: "Practical AI automation, research, and personal assistant services from SisengAI."
+pagetitle: "Services"
+description: "AI workflow automation, research assistants, and grounded website chatbots built by Ricky Macharm at SisengAI."
+title-block-style: none
 toc: false
 ---
 
-::: {.hero-section .services-page-hero}
-<span class="eyebrow-line">Services · practical AI systems</span>
+```{=html}
+<section class="hero-section services-page-hero">
+  <h1>Start with one bottleneck worth fixing.</h1>
+  <p class="hero-subtitle">Every engagement improves how work moves through your business. I start with the task slowing your team down, then choose the simplest tool that solves it.</p>
+  <div class="hero-links">
+    <a href="https://calendar.app.google/d7Ttfbm1Masri4vB8" class="btn btn-primary" target="_blank" rel="noopener">Book a 20-min Meet call</a>
+  </div>
+</section>
+```
 
-# Choose the right first move—not the biggest possible project.
+::: {.content-section}
 
-<p class="hero-subtitle">Every engagement creates a clear improvement in how work moves through your business. We start with the problem, then choose the technology.</p>
+## How we can work together
 
-<div class="hero-links"><a href="https://calendar.app.google/d7Ttfbm1Masri4vB8" class="btn btn-primary">Book a 20-minute Google Meet call</a></div>
+<p class="section-subtitle">Some people arrive with a system they need built. Others arrive with a question they want to talk through first. Both are a good reason to talk.</p>
+
+<div class="engagement-formats">
+
+::: {.engagement-format}
+<h3>One working session</h3>
+<p class="format-cadence">Single call</p>
+<p class="format-summary">Bring one AI decision - a tool, a workflow, or a direction - and get a straight answer from someone who builds these systems every day.</p>
+<ul><li>Walk through your real situation live</li><li>Weigh build options and trade-offs</li><li>Leave with a clear recommendation and next step</li></ul>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
-::: {.content-section .ways-to-work}
-<span class="section-label">Ways to work together</span>
-
-## Start where you actually are.
-
-<p class="section-subtitle">Some people arrive with a system they need built. Others arrive with a question they cannot name yet. Both are a good reason to talk.</p>
-
-<div class="service-grid">
-
-::: {.service-card}
-<p class="service-kicker">Start here</p>
-<h3>Start with one conversation</h3>
-<p class="tier-shape">One session</p>
-<p class="tier-shape-note">One call, your real situation</p>
-<p class="service-outcome">You have a decision about AI — a tool, a workflow, a direction — and you want a straight answer from someone who builds these systems daily.</p>
-<ul class="tier-features"><li>Bring the situation you are actually facing</li><li>We work through it live, together</li><li>You leave with a clear recommendation and a first step</li></ul>
-<a href="contact.html" class="service-link">Contact us <span>→</span></a>
-:::
-
-::: {.service-card .service-card-featured}
-<span class="tier-badge">Most popular</span>
-<p class="service-kicker">Go deeper</p>
+::: {.engagement-format}
 <h3>Guided adoption</h3>
-<p class="tier-shape">A short series</p>
-<p class="tier-shape-note">Your work, session by session</p>
-<p class="service-outcome">We work through your own work rather than a curriculum, until using AI stops feeling like a project you never started.</p>
-<ul class="tier-features"><li>Find the first thing genuinely worth adopting</li><li>Set it up together and build the habit</li><li>Review what is actually working</li></ul>
-<a href="contact.html" class="service-link">Contact us <span>→</span></a>
+<p class="format-cadence">Short series of sessions</p>
+<p class="format-summary">We work directly on your own workflows session by session, until your team uses the new tools comfortably on its own.</p>
+<ul><li>Pick the first workflow worth automating</li><li>Set it up together and test it on live work</li><li>Review results and refine what sticks</li></ul>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
-::: {.service-card}
-<p class="service-kicker">Keep going</p>
-<h3>Ongoing guidance</h3>
-<p class="tier-shape">Open-ended</p>
-<p class="tier-shape-note">A standing point of contact</p>
-<p class="service-outcome">Continued access while you build: review what is working, adjust as things change, and answer the questions that come up along the way.</p>
-<ul class="tier-features"><li>Regular review of what you have built</li><li>Adjustments as your work changes</li><li>A partner rather than a finished project</li></ul>
-<a href="contact.html" class="service-link">Contact us <span>→</span></a>
+::: {.engagement-format}
+<h3>Ongoing advisory</h3>
+<p class="format-cadence">Standing support</p>
+<p class="format-summary">Continued support while you build: regular reviews of your workflows, adjustments as your business changes, and direct answers when new questions come up.</p>
+<ul><li>Regular reviews of what is running</li><li>Updates as your tools and team evolve</li><li>Direct access to an engineer when you need it</li></ul>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
 </div>
 
-<p class="tier-note">Every engagement is scoped on the call — you receive a fixed proposal before any work starts.</p>
+<p class="format-note">Every engagement is scoped on our call. You receive a fixed proposal before any work starts.</p>
 :::
 
 ::: {.content-section}
-<span class="section-label">How engagements work</span>
 
-## A clear path from friction to a working system
+## From first call to handover
 
 <div class="engagement-grid">
-<div><span>01</span><h3>Google Meet call</h3><p>We identify the repeated task, its cost, and whether automation is a good fit.</p></div>
-<div><span>02</span><h3>Scope</h3><p>You receive a focused recommendation, timeline, and proposal before work starts.</p></div>
-<div><span>03</span><h3>Build & handover</h3><p>I build, test with your team, document the system, and train the people who use it.</p></div>
+<div><h3>Google Meet call</h3><p>We look at the repeated task, what it costs in time each week, and whether automation fits.</p></div>
+<div><h3>Clear scope</h3><p>You get a written recommendation, timeline, and fixed proposal before any build starts.</p></div>
+<div><h3>Build and handover</h3><p>I build the system, test it with your team, write plain documentation, and train the people who run it.</p></div>
 </div>
 :::
 
 ::: {.content-section-alt .service-detail-section}
-<span class="section-label" id="blueprint">01 · Diagnose</span>
 
-## Automation Blueprint
+## Automation Blueprint {#blueprint}
 
-<div class="service-detail-layout"><div><p class="service-detail-lead">A fixed-scope diagnostic for a business that knows something is inefficient but needs a confident, practical plan before investing in a build.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8">Book a Google Meet call</a></div><div class="detail-checklist"><p><strong>You receive</strong></p><ul><li>Process walkthrough and bottleneck diagnosis</li><li>Prioritised automation opportunities</li><li>Recommended approach, risks, and implementation plan</li><li>A fixed build proposal, if we decide to continue</li></ul></div></div>
+<div class="service-detail-layout"><div><p class="service-detail-lead">A fixed-scope diagnostic for a business that sees repeated manual work and wants a clear plan before committing to a build.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8" target="_blank" rel="noopener">Book a Google Meet call</a></div><div class="detail-checklist"><p><strong>What you receive</strong></p><ul><li>Process walkthrough and bottleneck diagnosis</li><li>Prioritised list of automation opportunities</li><li>Recommended approach, risks, and rollout plan</li><li>A fixed build proposal if we decide to continue</li></ul></div></div>
 :::
 
 ::: {.content-section .service-detail-section}
-<span class="section-label" id="automation">02 · Build</span>
 
-## Workflow Automation
+## Workflow Automation {#automation}
 
-<div class="service-detail-layout"><div><p class="service-detail-lead">A custom workflow that handles the predictable work between your inbox, documents, spreadsheets, CRM, and internal tools—without removing sensible human review.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8">Discuss a workflow on Meet</a></div><div class="detail-checklist"><p><strong>Typical outcomes</strong></p><ul><li>Capture and route new leads consistently</li><li>Reduce repeat data entry and status chasing</li><li>Generate reliable reports from live data</li><li>Keep teams informed without manual follow-ups</li></ul></div></div>
+<div class="service-detail-layout"><div><p class="service-detail-lead">A custom workflow handling predictable tasks across your inbox, documents, spreadsheets, CRM, and internal tools, with human review kept in the loop.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8" target="_blank" rel="noopener">Discuss a workflow on Meet</a></div><div class="detail-checklist"><p><strong>Typical outcomes</strong></p><ul><li>Capture and route new leads consistently</li><li>Cut repeat data entry and manual status chasing</li><li>Generate reliable reports from live data</li><li>Keep your team informed without manual follow-ups</li></ul></div></div>
 :::
 
 ::: {.content-section-alt .service-detail-section}
-<span class="section-label" id="assistant">03 · Research & personal</span>
 
-## AI Research & Personal Assistant
+## AI Personal Assistant {#assistant}
 
-<div class="service-detail-layout"><div><p class="service-detail-lead">A personality-led AI assistant that researches a client’s topics, distils what matters, and works in an agreed voice, style, and set of permissions.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8">Discuss an assistant on Meet</a></div><div class="detail-checklist"><p><strong>Built around the client</strong></p><ul><li>Research, synthesis, and briefings for defined topics</li><li>A distinct personality and communication style</li><li>Approved sources, clear memory boundaries, and human review</li><li>Optional delivery into the client’s preferred workflow</li></ul></div></div>
+<div class="service-detail-layout"><div><p class="service-detail-lead">An assistant built around your voice and priorities that researches topics, writes short briefings, and works within strict permissions.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8" target="_blank" rel="noopener">Discuss an assistant on Meet</a></div><div class="detail-checklist"><p><strong>Built around how you work</strong></p><ul><li>Research, synthesis, and short briefings on your chosen topics</li><li>An agreed personality, tone, and writing style</li><li>Approved sources, clear memory boundaries, and human sign-off</li><li>Delivery into the email or workflow tools you already use</li></ul></div></div>
 :::
 
-
 ::: {.content-section .service-detail-section}
-<span class="section-label" id="website">04 · Client-facing</span>
 
-## AI-enabled Website & On-site Chatbot
+## AI Website & Chatbot {#website}
 
-<div class="service-detail-layout"><div><p class="service-detail-lead">A client-facing website built to explain a clear offer, earn trust, and help visitors get answers or book a conversation without waiting for an email reply.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8">Discuss a website on Meet</a></div><div class="detail-checklist"><p><strong>What clients receive</strong></p><ul><li>A polished website built around their service and conversion path</li><li>An on-site chatbot grounded in approved business content</li><li>Lead capture and qualifying questions before hand-off</li><li>Clear messaging and human escalation when a visitor needs it</li></ul></div></div>
+<div class="service-detail-layout"><div><p class="service-detail-lead">A client-facing website that explains your offer clearly, paired with a grounded on-site chatbot that answers visitor questions and routes leads cleanly.</p><a class="btn btn-primary" href="https://calendar.app.google/d7Ttfbm1Masri4vB8" target="_blank" rel="noopener">Discuss a website on Meet</a></div><div class="detail-checklist"><p><strong>What you receive</strong></p><ul><li>A clear website built around your service and booking path</li><li>An on-site chatbot grounded only in your approved material</li><li>Lead capture and qualifying questions before hand-off</li><li>Clear escalation to a human whenever a visitor needs one</li></ul></div></div>
 :::

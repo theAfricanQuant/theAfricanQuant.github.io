@@ -5,24 +5,29 @@ toc: false
 
 **Last updated: 10 October 2026**
 
-This policy covers sisengai.com and the services behind it: the free website brief, the chat that follows it, and the Job Seeker Studio. It also covers one personal app that is not a SisengAI service.
+This policy covers sisengai.com and the services behind it: the free website chatbot, the SisengAI site support widget, and the Job Seeker Studio. It also covers one personal app that is not a SisengAI service.
 
 ## What this site does
 
-Two things, and neither needs an account.
+Three services, and none need an account.
 
-**The website brief.** You give a website address. The service fetches the public pages of that site, reads them, and reports on the offer, the audience, the clarity, and one practical AI opportunity. You can then ask follow-up questions about those pages.
+**The free website chatbot.** You enter a public website address. The service fetches readable public pages from that site (up to its crawl cap), indexes them for your session, and answers your questions from those pages.
+
+**The SisengAI site support widget.** The chat button in the bottom-right corner answers questions about SisengAI's own site and services.
 
 **The Job Seeker Studio.** You upload a CV. The studio reads it, shows you what it found, and can generate tailored application files from it.
 
 ## What is stored, and for how long
 
-**The website brief and the chat that follows it**
+**The free website chatbot**
 
-- The website address you enter, the public pages fetched from it, and the questions you ask.
-- A research session is kept for **24 hours**, then deleted. A cached copy of a site's pages is kept for **5 minutes**.
-- **Your chat messages are not stored.** Nothing you type in the conversation is written to the database.
-- If you type an email address into the chat, the service saves your name, email and message so it can follow up with you.
+- The website address you enter and the public pages fetched from it are stored in a temporary research session for **24 hours**, then deleted. A cached copy of fetched pages is kept for **5 minutes**.
+- **Your chat questions and answers are not stored.** Each question is sent to the model with relevant excerpts from the indexed pages to produce a reply, and nothing you type in the conversation is written to the database or captured as a lead.
+
+**The SisengAI site support widget**
+
+- Conversations about SisengAI are answered from SisengAI's published pages.
+- If you choose to share an email address in the site support widget, the service saves your name, email, and message so I can follow up with you.
 
 **The Job Seeker Studio**
 
@@ -48,7 +53,7 @@ The website uses **self-hosted GoatCounter** to count page views and show aggreg
 
 ## Where AI fits in
 
-Reading a website or a CV, and answering your questions, uses AI models. The text involved — the pages fetched for your brief, your questions, or your CV — is sent to a model service to produce the result. It is sent to do that job and nothing else.
+Reading a website or a CV, and answering your questions, uses AI models. The text involved - the pages fetched for your chat session, your questions, or your CV - is sent to a model service to produce the result. It is sent to do that job and nothing else.
 
 ## Your choices
 

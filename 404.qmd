@@ -1,16 +1,19 @@
 ---
-title: ""
+pagetitle: "Page Not Found"
 format: html
 freeze: true
-editor: visual
-toc: False
+title-block-style: none
+toc: false
 ---
 
-# Its cold out here!  ❄️☃️🥶
-
-![](/img/ricky_404.jpg){ width=400 }
-
-
-We couldn't find the page you're looking for. But if you wait a little bit we will automatically move you somewhere we think you'd like or just click: [Go back to the homepage](/)
-
-<meta http-equiv="refresh" content="7;url=https://www.sisengai.com/blog/">
+```{=html}
+<section class="not-found-page">
+  <h1>It's cold out here.</h1>
+  <p><img src="/img/ricky_404.jpg" alt="Ricky in the snow" width="400"></p>
+  <p>We could not find the page you were looking for. It may have moved, or the address may have a typo.</p>
+  <div class="hero-links">
+    <a href="/" class="btn btn-primary">Back to homepage</a>
+    <a href="/services.html" class="btn btn-outline-primary">Explore services</a>
+  </div>
+</section>
+```
