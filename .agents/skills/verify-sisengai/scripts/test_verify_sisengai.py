@@ -169,6 +169,40 @@ class TestStaticAuditsAndThemes(unittest.TestCase):
             self.assertIn("CONTAMINATED _site/.venv", out)
             self.assertIn("MISSING TITLE: .venv/templates/404.html", out)
 
+    def test_htm_target_and_base_href_fragment_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_minimal_repo(pathlib.Path(td))
+            (repo / "_site" / "forward.htm").write_text(
+                "<!doctype html><html><head><title>Forward</title></head>"
+                '<body><h1 id="target">Forward Target</h1><p>Enough text to avoid empty-page check.</p></body></html>',
+                encoding="utf-8",
+            )
+            (repo / "_site" / "index.html").write_text(
+                '<!doctype html><html><head><title>Home</title><base href="/services.html"></head>'
+                '<body><h1 id="only-on-index">Home</h1><p>Enough text to avoid empty-page check.</p>'
+                '<a href="#blueprint">Valid Base Fragment</a>'
+                '<a href="forward.htm#target">Valid HTM Target</a>'
+                "</body></html>",
+                encoding="utf-8",
+            )
+            res_ok = vs.run_static_site_audit(repo / "_site", repo_root=repo)
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertEqual(res_ok["broken_fragments"], [])
+
+            # Inverted case: fragment exists ONLY on index.html, NOT on <base href="/services.html">
+            (repo / "_site" / "index.html").write_text(
+                '<!doctype html><html><head><title>Home</title><base href="/services.html"></head>'
+                '<body><h1 id="only-on-index">Home</h1><p>Enough text to avoid empty-page check.</p>'
+                '<a href="#only-on-index">Broken Under Base</a>'
+                "</body></html>",
+                encoding="utf-8",
+            )
+            res_bad = vs.run_static_site_audit(repo / "_site", repo_root=repo)
+            self.assertFalse(res_bad["ok"])
+            self.assertEqual(len(res_bad["broken_fragments"]), 1)
+            self.assertEqual(res_bad["broken_fragments"][0]["target"], "services.html")
+            self.assertEqual(res_bad["broken_fragments"][0]["fragment"], "only-on-index")
+
 
 class TestShimServerRedirectsAndErrors(unittest.TestCase):
     def test_pre_head_script_shim_injection(self) -> None:
@@ -182,6 +216,28 @@ class TestShimServerRedirectsAndErrors(unittest.TestCase):
         injected_normal = vs.inject_error_shim_into_html(normal_html)
         self.assertLess(injected_normal.index("<head>"), injected_normal.index('data-siseng-verify="error-collector"'))
         self.assertLess(injected_normal.index('data-siseng-verify="error-collector"'), injected_normal.index("ok();"))
+
+    def test_html_comment_containing_head_is_not_matched(self) -> None:
+        comment = "<!-- Example: <head> -->"
+        html = f"{comment}\n<!doctype html><html><head><title>Clean</title></head><body>Hi</body></html>"
+        injected = vs.inject_error_shim_into_html(html)
+        # Comment must stay completely intact, and shim must land after the real <head>
+        self.assertTrue(injected.startswith(comment + "\n"))
+        real_head = injected.index("<head>", len(comment))
+        shim_pos = injected.index('data-siseng-verify="error-collector"')
+        title_pos = injected.index("<title>Clean</title>")
+        self.assertLess(real_head, shim_pos)
+        self.assertLess(shim_pos, title_pos)
+
+    def test_authority_check_rejects_port_prefix_spoof(self) -> None:
+        fake_srv = mock.Mock()
+        fake_srv.base_url = "http://127.0.0.1:4910"
+        fake_srv.get_request_log.return_value = [{"method": "GET", "path": "/", "status": 200, "location": None}]
+        _st, _fp, errs = vs._validate_loaded_route(fake_srv, "/", "http://127.0.0.1:49100/")
+        self.assertTrue(any("escaped local server" in e for e in errs), errs)
+
+        _st2, _fp2, errs2 = vs._validate_loaded_route(fake_srv, "/", "http://127.0.0.1:4910/")
+        self.assertEqual(errs2, [])
 
     def test_directory_trailing_slash_301_preserved_with_shim(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -247,6 +303,114 @@ class TestShimServerRedirectsAndErrors(unittest.TestCase):
         self.assertIn("Uncaught Error: bad-throw", msgs)
         self.assertIn("Error: native-only", msgs)
         self.assertIn("console-only", msgs)
+
+    def test_merge_preserves_distinct_console_and_pageerror_with_same_text(self) -> None:
+        shim = [
+            {"kind": "console.error", "message": "Error: example"},
+            {"kind": "pageerror", "message": "Uncaught Error: example", "source": "http://127.0.0.1/x.html", "line": 4},
+            {"kind": "console.error", "message": "Error: example"},
+        ]
+        native_errs = [{"text": "Error: example\n    at http://127.0.0.1/x.html:4:1"}]
+        native_console = [
+            {"type": "error", "text": "Error: example"},
+            {"type": "error", "text": "Error: example"},
+        ]
+        merged = vs.merge_and_deduplicate_errors(shim, native_errs, native_console)
+        self.assertEqual(len(merged), 3, merged)
+        kinds = [m["kind"] for m in merged]
+        self.assertEqual(kinds.count("console.error"), 2)
+        self.assertEqual(kinds.count("pageerror"), 1)
+        self.assertEqual([m for m in merged if m["kind"] == "pageerror"][0]["line"], 4)
+
+    def test_live_query_string_preserved_for_fragment_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = _make_minimal_repo(pathlib.Path(td))
+            (repo / "_site" / "target.html").write_text(
+                "<!doctype html><html><head><title>Target</title></head>"
+                "<body><h1>Target</h1><p>Static target without #extra fragment.</p></body></html>",
+                encoding="utf-8",
+            )
+            (repo / "_site" / "index.html").write_text(
+                "<!doctype html><html><head><title>Home</title></head>"
+                '<body><h1>Home</h1><p>Link to query-gated fragment.</p><a href="/target.html?no#extra">Go</a></body></html>',
+                encoding="utf-8",
+            )
+
+            class FakeTab:
+                def __init__(self, base_url: str, **_kwargs):
+                    self.base_url = base_url
+                    self.current_url = ""
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return None
+
+                def clear_native_diagnostics(self):
+                    return None
+
+                def goto(self, url: str):
+                    self.current_url = url
+                    # Actually hit the local server so request_log records HTTP 200
+                    vs._fetch_local_url_for_check(url)
+
+                def wait_ready(self, **_kwargs):
+                    return None
+
+                def exec_cmd(self, command: str):
+                    return {"errors": [], "messages": []}
+
+                def eval_json(self, _expr: str):
+                    if self.current_url.endswith("/target.html?yes"):
+                        return {
+                            "url": self.current_url,
+                            "baseURI": self.current_url,
+                            "title": "Target",
+                            "h1": "Target",
+                            "bodyChars": 50,
+                            "collectorInstalled": True,
+                            "errors": [],
+                            "domIds": ["extra"],
+                            "brokenImages": [],
+                            "resolvedLinks": [],
+                        }
+                    return {
+                        "url": self.current_url,
+                        "baseURI": self.current_url,
+                        "title": "Home",
+                        "h1": "Home",
+                        "bodyChars": 50,
+                        "collectorInstalled": True,
+                        "errors": [],
+                        "domIds": [],
+                        "brokenImages": [],
+                        "resolvedLinks": [
+                            {"raw": "/target.html?no#extra", "resolved": f"{self.base_url}/target.html?no#extra"}
+                        ],
+                    }
+
+            buf = io.StringIO()
+            with mock.patch.object(vs, "OrcaHeadlessTab", FakeTab), contextlib.redirect_stdout(buf):
+                rc = vs.main(
+                    [
+                        "check",
+                        "--root",
+                        str(repo),
+                        "--skip-static",
+                        "--routes",
+                        "/",
+                        "/target.html?yes",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 1, buf.getvalue())
+            data = json.loads(buf.getvalue())
+            self.assertFalse(data["ok"])
+            broken = data["live"]["broken_internal_links"]
+            self.assertEqual(len(broken), 1, broken)
+            self.assertEqual(broken[0]["path"], "/target.html?no#extra")
+            self.assertIn("missing fragment #extra", broken[0]["reason"])
 
 
 class TestCLIFlagsAndTabCleanup(unittest.TestCase):
@@ -319,6 +483,108 @@ class TestCLIFlagsAndTabCleanup(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 tab.wait_ready(wait_ms=0, timeout_s=0.05)
         self.assertIn("timed out", str(ctx.exception))
+
+    def test_inventory_failure_still_closes_known_id_and_fails_nonzero(self) -> None:
+        tab = vs.OrcaHeadlessTab("http://127.0.0.1:45678", orca_bin="/fake/orca", close_retries=2)
+        tab.page_id = "page-known"
+        closed_ids: list[str] = []
+
+        def fake_run(args: list[str], **_kwargs):
+            if args[1:3] == ["tab", "list"]:
+                return mock.Mock(returncode=1, stdout="", stderr="runtime inventory unavailable")
+            if args[1:3] == ["tab", "close"]:
+                closed_ids.append(args[args.index("--page") + 1])
+                return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"closed": True}}), stderr="")
+            raise AssertionError(f"Unexpected args: {args}")
+
+        with mock.patch.object(vs, "run_cmd", side_effect=fake_run), mock.patch.object(vs.time, "sleep"):
+            with self.assertRaises(vs.TabCleanupError) as ctx:
+                tab.close()
+        self.assertEqual(closed_ids, ["page-known"])
+        self.assertIn("tab list failed", str(ctx.exception))
+
+    def test_reconciliation_ignores_unrelated_blank_and_matches_session_token_only(self) -> None:
+        tab = vs.OrcaHeadlessTab("http://127.0.0.1:45678", orca_bin="/fake/orca")
+        inventory = {
+            "ok": True,
+            "result": {
+                "tabs": [
+                    {"browserPageId": "prior-blank", "url": "about:blank"},
+                    {"browserPageId": "unrelated-tab-opened-concurrently", "url": "about:blank"},
+                    {"browserPageId": "same-host-no-token", "url": "http://127.0.0.1:45678/other.html"},
+                    {"browserPageId": "our-orphan", "url": tab.init_url},
+                ]
+            },
+        }
+        with mock.patch.object(vs, "run_cmd", return_value=mock.Mock(returncode=0, stdout=json.dumps(inventory), stderr="")):
+            owned, inv_ok, inv_err = tab._find_owned_tab_ids()
+        self.assertTrue(inv_ok)
+        self.assertIsNone(inv_err)
+        self.assertEqual(owned, ["our-orphan"])
+
+    def test_malformed_create_json_reconciles_and_closes_tab_by_session_token(self) -> None:
+        tab = vs.OrcaHeadlessTab("http://127.0.0.1:45678", orca_bin="/fake/orca", close_retries=2)
+        state = {"open": True, "closed": []}
+
+        fake_proc = mock.Mock()
+        fake_proc.args = ["/fake/orca", "tab", "create"]
+        fake_proc.returncode = 0
+        fake_proc.poll.return_value = 0
+        fake_proc.communicate.return_value = ("not-valid-json{{{", "")
+
+        def fake_run(args: list[str], **_kwargs):
+            if args[1:3] == ["tab", "list"]:
+                tabs = [{"browserPageId": "created-orphan", "url": tab.init_url}] if state["open"] else []
+                return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"tabs": tabs}}), stderr="")
+            if args[1:3] == ["tab", "close"]:
+                tid = args[args.index("--page") + 1]
+                state["closed"].append(tid)
+                state["open"] = False
+                return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"closed": True}}), stderr="")
+            raise AssertionError(f"Unexpected args: {args}")
+
+        with (
+            mock.patch.object(vs.subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(vs, "run_cmd", side_effect=fake_run),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                tab.open()
+        self.assertIn("non-JSON", str(ctx.exception))
+        self.assertEqual(state["closed"], ["created-orphan"])
+
+    def test_sigterm_during_listener_priming_closes_assigned_tab(self) -> None:
+        tab = vs.OrcaHeadlessTab("http://127.0.0.1:45678", orca_bin="/fake/orca", close_retries=2)
+        state = {"open": True, "closed": []}
+
+        fake_proc = mock.Mock()
+        fake_proc.args = ["/fake/orca", "tab", "create"]
+        fake_proc.returncode = 0
+        fake_proc.poll.return_value = 0
+        fake_proc.communicate.return_value = (
+            json.dumps({"ok": True, "result": {"browserPageId": "primed-tab"}}),
+            "",
+        )
+
+        def fake_run(args: list[str], **_kwargs):
+            if args[1:3] == ["tab", "list"]:
+                tabs = [{"browserPageId": "primed-tab", "url": tab.init_url}] if state["open"] else []
+                return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"tabs": tabs}}), stderr="")
+            if args[1:3] == ["tab", "close"]:
+                tid = args[args.index("--page") + 1]
+                state["closed"].append(tid)
+                state["open"] = False
+                return mock.Mock(returncode=0, stdout=json.dumps({"ok": True, "result": {"closed": True}}), stderr="")
+            raise AssertionError(f"Unexpected args: {args}")
+
+        with (
+            mock.patch.object(vs.subprocess, "Popen", return_value=fake_proc),
+            mock.patch.object(tab, "clear_native_diagnostics", side_effect=vs.TerminationSignal("SIGTERM")),
+            mock.patch.object(vs, "run_cmd", side_effect=fake_run),
+        ):
+            with self.assertRaises(vs.TerminationSignal):
+                tab.open()
+        self.assertEqual(state["closed"], ["primed-tab"])
+        self.assertIsNone(tab.page_id)
 
 
 if __name__ == "__main__":

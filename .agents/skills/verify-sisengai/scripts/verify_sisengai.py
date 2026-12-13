@@ -11,6 +11,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import http.server
 import json
 import pathlib
@@ -334,18 +335,97 @@ def same_origin_hosts_from_site_url(site_url: str | None) -> set[str]:
     return hosts
 
 
+def _scan_html_insertion_offset(html_text: str) -> int:
+    """Scan HTML outside comments/raw-text blocks to find earliest valid insertion offset before any <script>."""
+    n = len(html_text)
+    i = 0
+    first_script = n
+    doctype_end: int | None = None
+    html_end: int | None = None
+    head_end: int | None = None
+
+    while i < n:
+        lt = html_text.find("<", i)
+        if lt == -1:
+            break
+
+        # Skip HTML comments: <!-- ... -->
+        if html_text.startswith("<!--", lt):
+            end_comment = html_text.find("-->", lt + 4)
+            i = n if end_comment == -1 else end_comment + 3
+            continue
+
+        # Skip CDATA / processing instructions
+        if html_text.startswith("<![CDATA[", lt):
+            end_cdata = html_text.find("]]>", lt + 9)
+            i = n if end_cdata == -1 else end_cdata + 3
+            continue
+        if html_text.startswith("<?", lt):
+            end_pi = html_text.find("?>", lt + 2)
+            i = n if end_pi == -1 else end_pi + 2
+            continue
+
+        # Find real tag end respecting single/double-quoted attribute values
+        j = lt + 1
+        in_quote: str | None = None
+        while j < n:
+            ch = html_text[j]
+            if in_quote:
+                if ch == in_quote:
+                    in_quote = None
+            else:
+                if ch in ("'", '"'):
+                    in_quote = ch
+                elif ch == ">":
+                    break
+            j += 1
+        if j >= n:
+            break
+        tag_end = j + 1
+        tag_inner = html_text[lt + 1 : j].strip()
+        low_inner = tag_inner.lower()
+
+        if low_inner.startswith("!doctype"):
+            if doctype_end is None:
+                doctype_end = tag_end
+            i = tag_end
+            continue
+
+        # Extract tag name (skip closing tags)
+        if not tag_inner or tag_inner.startswith("/") or tag_inner.startswith("!"):
+            i = tag_end
+            continue
+
+        m_name = re.match(r"^([a-zA-Z][a-zA-Z0-9:-]*)", tag_inner)
+        if not m_name:
+            i = tag_end
+            continue
+        tag_name = m_name.group(1).lower()
+
+        if tag_name == "script":
+            first_script = lt
+            break
+        if tag_name == "html" and html_end is None:
+            html_end = tag_end
+        elif tag_name == "head" and head_end is None:
+            head_end = tag_end
+        elif tag_name in ("style", "title", "textarea", "xmp"):
+            close_m = re.search(rf"</{tag_name}\b[^>]*>", html_text[tag_end:], flags=re.IGNORECASE)
+            i = n if not close_m else tag_end + close_m.end()
+            continue
+
+        i = tag_end
+
+    for candidate in (head_end, html_end, doctype_end):
+        if candidate is not None and candidate <= first_script:
+            return candidate
+    return 0
+
+
 def inject_error_shim_into_html(html_text: str) -> str:
-    """Inject ERROR_COLLECTOR_SHIM at the earliest valid HTML location before any <script>."""
-    script_match = re.search(r"<script\b", html_text, flags=re.IGNORECASE)
-    first_script = script_match.start() if script_match else len(html_text)
-
-    for pattern in (r"<head\b[^>]*>", r"<html\b[^>]*>", r"<!doctype\b[^>]*>"):
-        match = re.search(pattern, html_text, flags=re.IGNORECASE)
-        if match and match.end() <= first_script:
-            pos = match.end()
-            return html_text[:pos] + ERROR_COLLECTOR_SHIM + html_text[pos:]
-
-    return ERROR_COLLECTOR_SHIM + html_text
+    """Inject ERROR_COLLECTOR_SHIM at the earliest valid HTML location outside comments and before any <script>."""
+    pos = _scan_html_insertion_offset(html_text)
+    return html_text[:pos] + ERROR_COLLECTOR_SHIM + html_text[pos:]
 
 
 def parse_srcset(srcset_value: str) -> list[str]:
@@ -514,7 +594,7 @@ class SiteHTTPServer:
 
     def _record_response(self, method: str, raw_path: str, status: int, location: str | None = None) -> None:
         split = urlsplit(raw_path)
-        if split.path == INIT_PATH:
+        if split.path == INIT_PATH or split.path.startswith(INIT_PATH + "/"):
             return
         with self._lock:
             self.request_log.append(
@@ -569,10 +649,10 @@ class SiteHTTPServer:
 
             def do_HEAD(self) -> None:  # noqa: N802
                 self._response_logged = False
-                if urlsplit(self.path).path == INIT_PATH:
+                split = urlsplit(self.path)
+                if split.path == INIT_PATH or split.path.startswith(INIT_PATH + "/"):
                     self._serve_init_page()
                     return
-                split = urlsplit(self.path)
                 translated = pathlib.Path(self.translate_path(self.path))
                 if translated.is_dir() and not split.path.endswith("/"):
                     loc = split.path + "/" + (f"?{split.query}" if split.query else "")
@@ -587,7 +667,7 @@ class SiteHTTPServer:
             def do_GET(self) -> None:  # noqa: N802
                 self._response_logged = False
                 split = urlsplit(self.path)
-                if split.path == INIT_PATH:
+                if split.path == INIT_PATH or split.path.startswith(INIT_PATH + "/"):
                     self._serve_init_page()
                     return
 
@@ -690,18 +770,25 @@ def merge_and_deduplicate_errors(
     native_errors: list[Any],
     native_console: list[Any],
 ) -> list[dict[str, Any]]:
-    """Combine in-page shim errors with native Orca diagnostics without double-counting."""
-    merged: list[dict[str, Any]] = []
-    seen_sigs: set[str] = set()
+    """Preserve all shim events and deduplicate only matching native copies of the same kind & count."""
+    merged: list[dict[str, Any]] = list(shim_errors)
+
+    # Track counts of shim events by compatible native channel + normalized signature
+    # so e.g. console.error("Error: x") and throw new Error("x") never collapse into one,
+    # and duplicate occurrences of the same error are preserved accurately.
+    console_shim_counts: Counter[str] = Counter()
+    pageerror_shim_counts: Counter[str] = Counter()
 
     for err in shim_errors:
+        kind = str(err.get("kind") or "").lower()
         msg = str(err.get("message") or err.get("url") or err)
         sig = _normalize_error_signature(msg)
-        if sig and sig in seen_sigs:
+        if not sig:
             continue
-        if sig:
-            seen_sigs.add(sig)
-        merged.append(err)
+        if kind == "console.error":
+            console_shim_counts[sig] += 1
+        elif kind in ("pageerror", "unhandledrejection"):
+            pageerror_shim_counts[sig] += 1
 
     for item in native_errors:
         if isinstance(item, dict):
@@ -709,10 +796,9 @@ def merge_and_deduplicate_errors(
         else:
             msg = str(item)
         sig = _normalize_error_signature(msg)
-        if sig and sig in seen_sigs:
+        if sig and pageerror_shim_counts[sig] > 0:
+            pageerror_shim_counts[sig] -= 1
             continue
-        if sig:
-            seen_sigs.add(sig)
         merged.append({"kind": "orca.error", "message": msg})
 
     for item in native_console:
@@ -722,10 +808,9 @@ def merge_and_deduplicate_errors(
             continue
         msg = str(item.get("text") or item.get("message") or item)
         sig = _normalize_error_signature(msg)
-        if sig and sig in seen_sigs:
+        if sig and console_shim_counts[sig] > 0:
+            console_shim_counts[sig] -= 1
             continue
-        if sig:
-            seen_sigs.add(sig)
         merged.append({"kind": "orca.console.error", "message": msg})
 
     return merged
@@ -743,12 +828,10 @@ class OrcaHeadlessTab:
     ) -> None:
         self.server_base_url = server_base_url.rstrip("/")
         self.session_token = uuid.uuid4().hex
-        self.init_url = f"{self.server_base_url}{INIT_PATH}?session={self.session_token}"
+        self.init_url = f"{self.server_base_url}{INIT_PATH}/{self.session_token}"
         self.orca_bin = orca_bin or shutil.which("orca")
         self.close_retries = max(1, close_retries)
         self.page_id: str | None = None
-        self._before_tab_ids: set[str] = set()
-        self._create_started = False
 
     def _run(self, subargs: list[str], *, timeout: int = 45) -> dict[str, Any]:
         if not self.orca_bin:
@@ -756,20 +839,27 @@ class OrcaHeadlessTab:
         proc = run_cmd([self.orca_bin, *subargs, "--json"], timeout=timeout)
         return parse_orca_json(proc, " ".join(subargs[:2]))
 
-    def _list_tabs(self) -> list[dict[str, Any]]:
+    def _list_tabs(self) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """Query Orca tab inventory. Distinguishes failure (None, err) from confirmed empty ([], None)."""
         if not self.orca_bin:
-            return []
+            return None, "orca binary not found in PATH"
         try:
             proc = run_cmd([self.orca_bin, "tab", "list", "--json"], timeout=15)
             payload = parse_orca_json(proc, "tab list")
-            tabs = (payload.get("result") or {}).get("tabs") or []
-            return [t for t in tabs if isinstance(t, dict)]
-        except Exception:
-            return []
+            tabs = (payload.get("result") or {}).get("tabs")
+            if not isinstance(tabs, list):
+                return None, f"orca tab list missing tabs array: {payload}"
+            return [t for t in tabs if isinstance(t, dict)], None
+        except Exception as exc:
+            return None, str(exc)
 
-    def _find_owned_tab_ids(self) -> list[str]:
-        """Identify every currently open Orca tab belonging to this CLI run."""
-        tabs = self._list_tabs()
+    def _find_owned_tab_ids(self) -> tuple[list[str], bool, str | None]:
+        """Identify currently open Orca tabs owned strictly by exact page_id or exact session_token.
+
+        Never matches unrelated about:blank tabs or generic server-prefix tabs.
+        Returns (owned_ids, inventory_ok, inventory_error).
+        """
+        tabs, inv_err = self._list_tabs()
         owned: list[str] = []
         seen: set[str] = set()
 
@@ -777,6 +867,12 @@ class OrcaHeadlessTab:
             if tid and tid not in seen:
                 seen.add(tid)
                 owned.append(tid)
+
+        if tabs is None:
+            # Inventory failed; still return known authoritative page_id so close() attempts it.
+            if self.page_id:
+                _add(self.page_id)
+            return owned, False, inv_err
 
         open_by_id = {
             str(t.get("browserPageId") or t.get("pageId") or t.get("id") or ""): t for t in tabs
@@ -788,29 +884,14 @@ class OrcaHeadlessTab:
             if not tid:
                 continue
             url = str(tab.get("url") or "")
-            if self.session_token in url or url.startswith(self.server_base_url + "/") or url == self.server_base_url:
+            if self.session_token in url:
                 _add(tid)
 
-        # If tab create was interrupted before we learned page_id and before navigation completed,
-        # also reconcile any brand-new headless/about:blank tab that appeared since create started.
-        if self._create_started and not self.page_id and not owned:
-            for tid, tab in open_by_id.items():
-                if not tid or tid in self._before_tab_ids:
-                    continue
-                url = str(tab.get("url") or "")
-                if not url or url == "about:blank" or self.server_base_url in url:
-                    _add(tid)
-
-        return owned
+        return owned, True, None
 
     def open(self) -> "OrcaHeadlessTab":
         if not self.orca_bin:
             raise RuntimeError("orca binary not found in PATH")
-        self._before_tab_ids = {
-            str(t.get("browserPageId") or t.get("pageId") or t.get("id") or "")
-            for t in self._list_tabs()
-        }
-        self._create_started = True
 
         # Start in its own session so a SIGINT sent to the terminal process group does not
         # kill `orca tab create` mid-RPC before we can learn/reconcile the created tab ID.
@@ -823,50 +904,56 @@ class OrcaHeadlessTab:
         )
         try:
             stdout, stderr = proc.communicate(timeout=45)
-        except BaseException:
-            # Deferred cleanup path if SIGINT/SIGTERM interrupted while tab create was in flight.
+            completed = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+            payload = parse_orca_json(completed, "tab create")
+            result = payload.get("result") or {}
+            page_id = result.get("browserPageId") or result.get("pageId") or result.get("id")
+            if not page_id:
+                raise RuntimeError(f"orca tab create did not return browserPageId: {payload}")
+            self.page_id = str(page_id)
+            # Prime native console/error listeners on the blank init page BEFORE route 1 navigation.
+            self.clear_native_diagnostics()
+            return self
+        except BaseException as exc:
+            # Guard the entire acquisition lifecycle: subprocess, JSON validation, page_id, and listener priming.
             prev_int = signal.getsignal(signal.SIGINT)
             prev_term = signal.getsignal(signal.SIGTERM)
+            cleanup_err: Exception | None = None
             try:
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                try:
-                    stdout_late, _ = proc.communicate(timeout=4)
-                    if proc.returncode == 0 and stdout_late:
-                        data = json.loads(stdout_late)
-                        res = data.get("result") or {}
-                        pid = res.get("browserPageId") or res.get("pageId") or res.get("id")
-                        if pid:
-                            self.page_id = str(pid)
-                except Exception:
+                if proc.poll() is None:
                     try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
+                        stdout_late, _ = proc.communicate(timeout=4)
+                        if proc.returncode == 0 and stdout_late:
+                            data = json.loads(stdout_late)
+                            res = data.get("result") or {}
+                            pid = res.get("browserPageId") or res.get("pageId") or res.get("id")
+                            if pid:
+                                self.page_id = str(pid)
                     except Exception:
                         try:
-                            proc.kill()
+                            proc.terminate()
+                            proc.wait(timeout=2)
                         except Exception:
-                            pass
-                # Always attempt to close any tab created during the interrupted call
+                            try:
+                                proc.kill()
+                            except Exception:
+                                pass
                 try:
                     self.close()
-                except Exception:
-                    pass
+                except Exception as c_exc:
+                    cleanup_err = c_exc
             finally:
                 signal.signal(signal.SIGINT, prev_int)
                 signal.signal(signal.SIGTERM, prev_term)
-            raise
 
-        completed = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
-        payload = parse_orca_json(completed, "tab create")
-        result = payload.get("result") or {}
-        page_id = result.get("browserPageId") or result.get("pageId") or result.get("id")
-        if not page_id:
-            raise RuntimeError(f"orca tab create did not return browserPageId: {payload}")
-        self.page_id = str(page_id)
-        # Prime native console/error listeners on the blank init page BEFORE route 1 navigation.
-        self.clear_native_diagnostics()
-        return self
+            if cleanup_err is not None:
+                if isinstance(exc, (KeyboardInterrupt, TerminationSignal)):
+                    print(f"ERROR: Tab reconciliation failed during cancellation: {cleanup_err}", file=sys.stderr)
+                    raise
+                raise RuntimeError(f"{exc} (additionally, tab cleanup failed: {cleanup_err})") from exc
+            raise
 
     def clear_native_diagnostics(self) -> None:
         if not self.page_id:
@@ -935,6 +1022,32 @@ class OrcaHeadlessTab:
             raise RuntimeError(f"orca screenshot did not return path: {payload}")
         return pathlib.Path(path_str)
 
+    def _close_tab_ids(self, tab_ids: list[str], last_errors: dict[str, str]) -> None:
+        assert self.orca_bin is not None
+        for tid in tab_ids:
+            closed_ok = False
+            for attempt in range(self.close_retries):
+                try:
+                    proc = run_cmd(
+                        [self.orca_bin, "tab", "close", "--page", tid, "--json"],
+                        timeout=15,
+                    )
+                    payload = parse_orca_json(proc, "tab close")
+                    if (payload.get("result") or {}).get("closed") is True:
+                        closed_ok = True
+                        break
+                    last_errors[tid] = f"close returned {payload}"
+                except Exception as exc:
+                    last_errors[tid] = str(exc)
+                # Only treat tab as already gone if inventory lookup actually succeeded
+                still_open, inv_ok, _inv_err = self._find_owned_tab_ids()
+                if inv_ok and tid not in still_open:
+                    closed_ok = True
+                    break
+                time.sleep(0.25 * (attempt + 1))
+            if not closed_ok:
+                last_errors.setdefault(tid, "tab close did not confirm closed=true")
+
     def close(self) -> None:
         if not self.orca_bin:
             return
@@ -944,45 +1057,34 @@ class OrcaHeadlessTab:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
-            # Collect known page_id plus any tab owned via session_token / server_base_url
-            owned_ids = self._find_owned_tab_ids()
-            if self.page_id and self.page_id not in owned_ids:
-                # Re-verify whether self.page_id is still open before closing
-                open_ids = {
-                    str(t.get("browserPageId") or t.get("pageId") or t.get("id") or "")
-                    for t in self._list_tabs()
-                }
-                if self.page_id in open_ids:
-                    owned_ids.insert(0, self.page_id)
-
             last_errors: dict[str, str] = {}
-            for tid in owned_ids:
-                closed_ok = False
-                for attempt in range(self.close_retries):
-                    try:
-                        proc = run_cmd(
-                            [self.orca_bin, "tab", "close", "--page", tid, "--json"],
-                            timeout=15,
-                        )
-                        payload = parse_orca_json(proc, "tab close")
-                        if (payload.get("result") or {}).get("closed") is True:
-                            closed_ok = True
-                            break
-                        last_errors[tid] = f"close returned {payload}"
-                    except Exception as exc:
-                        last_errors[tid] = str(exc)
-                    # Check if the tab is already gone despite error
-                    still_open = self._find_owned_tab_ids()
-                    if tid not in still_open:
-                        closed_ok = True
-                        break
-                    time.sleep(0.25 * (attempt + 1))
-                if not closed_ok:
-                    last_errors.setdefault(tid, "tab close did not confirm closed=true")
+            owned_ids, inv_ok, inv_err = self._find_owned_tab_ids()
+            # Always attempt to close known authoritative page_id even if inventory failed
+            if self.page_id and self.page_id not in owned_ids:
+                owned_ids.insert(0, self.page_id)
 
-            # Final authoritative check against live tab inventory
-            remaining = self._find_owned_tab_ids()
-            if remaining:
+            if owned_ids:
+                self._close_tab_ids(owned_ids, last_errors)
+
+            # Bounded authoritative verification against live tab inventory
+            remaining: list[str] = []
+            verify_ok = False
+            verify_err: str | None = inv_err
+            for attempt in range(self.close_retries):
+                remaining, inv_ok, verify_err = self._find_owned_tab_ids()
+                if inv_ok and not remaining:
+                    verify_ok = True
+                    break
+                if inv_ok and remaining:
+                    self._close_tab_ids(remaining, last_errors)
+                if attempt + 1 < self.close_retries:
+                    time.sleep(0.25 * (attempt + 1))
+
+            if not verify_ok:
+                if not inv_ok:
+                    raise TabCleanupError(
+                        f"Could not verify Orca tab teardown (tab list failed: {verify_err})"
+                    )
                 detail = "; ".join(f"{tid}: {last_errors.get(tid, 'still open')}" for tid in remaining)
                 raise TabCleanupError(f"Orca tab(s) remained open after teardown ({detail})")
 
@@ -1080,16 +1182,15 @@ def _resolve_site_target(
     elif parsed.scheme:
         return None, "", None
     else:
-        fragment = unquote(parsed.fragment)
-        if not parsed.path:
-            # Fragment-only or query-only reference on the current document
-            return page_file.resolve(), fragment, None
-        # Compute effective document URL respecting optional <base href="...">
+        # Resolve relative, root-relative, query-only, and fragment-only references
+        # through the effective document base URL (respecting <base href="...">).
         rel_page_url = "/" + page_file.relative_to(site_root).as_posix()
-        doc_base = urljoin("https://local.invalid" + rel_page_url, base_href) if base_href else ("https://local.invalid" + rel_page_url)
+        page_url = "https://local.invalid" + rel_page_url
+        doc_base = urljoin(page_url, base_href) if base_href else page_url
         resolved = urlparse(urljoin(doc_base, val))
         if (resolved.hostname or "").lower() not in ("local.invalid", *same_origin_hosts):
             return None, "", None
+        fragment = unquote(resolved.fragment)
         path_part = unquote(resolved.path) or "/"
         target = (site_root / path_part.lstrip("/")).resolve()
 
@@ -1125,7 +1226,9 @@ def run_static_site_audit(
         if not (site_root / rel).is_file():
             missing_required.append(rel)
 
-    html_files = sorted(site_root.rglob("*.html"))
+    html_files = sorted(
+        p for p in site_root.rglob("*") if p.is_file() and p.suffix.lower() in (".html", ".htm")
+    )
     empty_pages: list[str] = []
     missing_titles: list[str] = []
     broken_refs: list[dict[str, str]] = []
@@ -1134,6 +1237,7 @@ def run_static_site_audit(
     checked_fragment_count = 0
 
     parsed_pages: dict[pathlib.Path, _StaticLinkParser] = {}
+    lazy_target_cache: dict[pathlib.Path, _StaticLinkParser] = {}
     for html_file in html_files:
         rel_page = html_file.relative_to(site_root).as_posix()
         text = html_file.read_text(encoding="utf-8", errors="replace")
@@ -1177,11 +1281,12 @@ def run_static_site_audit(
                 and target.suffix.lower() in (".html", ".htm")
             ):
                 checked_fragment_count += 1
-                target_parser = parsed_pages.get(target.resolve())
+                resolved_target = target.resolve()
+                target_parser = parsed_pages.get(resolved_target) or lazy_target_cache.get(resolved_target)
                 if target_parser is None and target.is_file():
                     tp = _StaticLinkParser()
                     tp.feed(target.read_text(encoding="utf-8", errors="replace"))
-                    parsed_pages[target.resolve()] = tp
+                    lazy_target_cache[resolved_target] = tp
                     target_parser = tp
                 if target_parser is None or fragment not in target_parser.ids:
                     broken_fragments.append(
@@ -1364,21 +1469,41 @@ def cmd_preview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _authority_tuple(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url or "")
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = -1
+    if port is None:
+        if scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
+    return scheme, host, port
+
+
+def _canonical_local_url(base_url: str, path: str, query: str = "") -> str:
+    norm_path = path or "/"
+    return f"{base_url}{norm_path}" + (f"?{query}" if query else "")
+
+
 def _validate_loaded_route(
     srv: SiteHTTPServer,
     requested_route: str,
     loaded_url: str,
 ) -> tuple[int, str, list[str]]:
-    """Verify main-document HTTP 200 status and final local URL after redirects."""
+    """Verify main-document HTTP 200 status and final local URL (scheme, host, port, path) after redirects."""
     errors: list[str] = []
     status, final_path, _hops = resolve_main_doc_status(srv.get_request_log(), requested_route)
     if status != 200:
         errors.append(f"Main document for {requested_route} returned HTTP {status} (expected 200)")
 
-    parsed_loaded = urlparse(loaded_url or "")
-    expected_prefix = srv.base_url
-    if not (loaded_url or "").startswith(expected_prefix):
-        errors.append(f"Loaded URL {loaded_url!r} escaped local server {expected_prefix!r}")
+    parsed_loaded = urlsplit(loaded_url or "")
+    if _authority_tuple(loaded_url or "") != _authority_tuple(srv.base_url):
+        errors.append(f"Loaded URL {loaded_url!r} escaped local server {srv.base_url!r}")
     else:
         loaded_path = parsed_loaded.path or "/"
         acceptable = {final_path}
@@ -1530,15 +1655,22 @@ def cmd_check(args: argparse.Namespace) -> int:
                     if not isinstance(page_state, dict):
                         raise RuntimeError(f"Unexpected eval response on {route}: {page_state}")
 
-                    loaded_parsed = urlparse(str(page_state.get("url") or ""))
-                    if loaded_parsed.scheme in ("http", "https") and loaded_parsed.netloc == f"{srv.host}:{srv.port}":
-                        loaded_canonical = f"{srv.base_url}{loaded_parsed.path or '/'}"
+                    loaded_url_str = str(page_state.get("url") or "")
+                    loaded_parsed = urlsplit(loaded_url_str)
+                    if _authority_tuple(loaded_url_str) == _authority_tuple(srv.base_url):
+                        loaded_path = loaded_parsed.path or "/"
+                        loaded_query = loaded_parsed.query
+                        loaded_canonical = _canonical_local_url(srv.base_url, loaded_path, loaded_query)
                         dom_id_set = set(page_state.get("domIds") or [])
                         live_ids_by_url.setdefault(loaded_canonical, set()).update(dom_id_set)
-                        if loaded_canonical.endswith("/"):
-                            live_ids_by_url.setdefault(loaded_canonical + "index.html", set()).update(dom_id_set)
-                        elif loaded_canonical.endswith("/index.html"):
-                            live_ids_by_url.setdefault(loaded_canonical[: -len("index.html")], set()).update(dom_id_set)
+                        if loaded_path.endswith("/"):
+                            alias = _canonical_local_url(srv.base_url, loaded_path + "index.html", loaded_query)
+                            live_ids_by_url.setdefault(alias, set()).update(dom_id_set)
+                        elif loaded_path.endswith("/index.html"):
+                            alias = _canonical_local_url(
+                                srv.base_url, loaded_path[: -len("index.html")], loaded_query
+                            )
+                            live_ids_by_url.setdefault(alias, set()).update(dom_id_set)
 
                     http_status, _final_path, nav_errors = _validate_loaded_route(
                         srv, route, str(page_state.get("url") or "")
@@ -1566,15 +1698,16 @@ def cmd_check(args: argparse.Namespace) -> int:
 
                     for item in page_state.get("resolvedLinks") or []:
                         resolved_href = str(item.get("resolved") or "")
-                        parsed = urlparse(resolved_href)
-                        host_port = parsed.netloc
+                        parsed = urlsplit(resolved_href)
                         host_only = (parsed.hostname or "").lower()
                         if parsed.scheme in ("http", "https") and (
-                            host_port == f"{srv.host}:{srv.port}" or host_only in same_origin_hosts
+                            _authority_tuple(resolved_href) == _authority_tuple(srv.base_url)
+                            or host_only in same_origin_hosts
                         ):
                             path_part = parsed.path or "/"
+                            query_part = parsed.query
                             frag = unquote(parsed.fragment)
-                            local_url = f"{srv.base_url}{path_part}"
+                            local_url = _canonical_local_url(srv.base_url, path_part, query_part)
                             unique_internal_links.setdefault((local_url, frag), set()).add(route)
 
                     total_console_errors += len(combined_errors)
@@ -1623,10 +1756,17 @@ def cmd_check(args: argparse.Namespace) -> int:
                 combined_ids = set(ids) if ids is not None else None
                 if combined_ids is not None:
                     combined_ids.update(live_ids_by_url.get(link_url, set()))
-                    final_parsed = urlparse(final_u)
-                    final_canonical = f"{final_parsed.scheme}://{final_parsed.netloc}{final_parsed.path or '/'}"
+                    final_parsed = urlsplit(final_u)
+                    final_canonical = _canonical_local_url(
+                        srv.base_url, final_parsed.path or "/", final_parsed.query
+                    )
                     combined_ids.update(live_ids_by_url.get(final_canonical, set()))
-                path_display = urlparse(link_url).path + (f"#{frag}" if frag else "")
+                link_parsed = urlsplit(link_url)
+                path_display = (
+                    (link_parsed.path or "/")
+                    + (f"?{link_parsed.query}" if link_parsed.query else "")
+                    + (f"#{frag}" if frag else "")
+                )
                 if st != 200:
                     broken_live_links.append(
                         {
