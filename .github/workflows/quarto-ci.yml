@@ -1,0 +1,53 @@
+name: Quarto CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quarto-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Quarto
+        uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: '1.9.37'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate verification CLI syntax and unit tests
+        run: |
+          python3 -m py_compile \
+            .agents/skills/verify-sisengai/scripts/verify_sisengai.py \
+            .agents/skills/verify-sisengai/scripts/test_verify_sisengai.py
+          python3 -m unittest discover -s .agents/skills/verify-sisengai/scripts -v
+
+      - name: Render Quarto site and fail on missing theme files
+        shell: bash
+        run: |
+          set -o pipefail
+          render_log="$(mktemp)"
+          quarto render 2>&1 | tee "$render_log"
+          if grep -q "Theme file not found" "$render_log"; then
+            echo "::error::Quarto reported a missing theme file during render."
+            exit 1
+          fi
+
+      - name: Run static verification doctor
+        run: python3 .agents/skills/verify-sisengai/scripts/verify_sisengai.py doctor --static-only
+
+      - name: Run static link, fragment, theme, and rendered output checks
+        run: python3 .agents/skills/verify-sisengai/scripts/verify_sisengai.py check --static-only
