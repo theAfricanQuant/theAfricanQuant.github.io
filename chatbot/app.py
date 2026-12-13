@@ -30,6 +30,7 @@ import time
 import urllib.parse
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from email import utils as email_utils
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -45,6 +46,12 @@ try:
     HAS_FASTAPI = True
 except ImportError:
     HAS_FASTAPI = False
+    FastAPI = object  # type: ignore[assignment,misc]
+    BaseModel = object  # type: ignore[assignment,misc]
+    Request = object  # type: ignore[assignment,misc]
+
+    def Header(default=None, **_kwargs):  # type: ignore[misc]
+        return default
 
 try:
     from sklearn.feature_extraction.text import TfidfVectorizer, ENGLISH_STOP_WORDS
@@ -105,6 +112,10 @@ SMTP_USERNAME = os.environ.get("SISENGAI_CONTACT_SMTP_USERNAME", "")
 SMTP_PASSWORD = os.environ.get("SISENGAI_CONTACT_SMTP_PASSWORD", "")
 CONTACT_FROM = os.environ.get("SISENGAI_CONTACT_FROM", SMTP_USERNAME)
 CONTACT_TO = os.environ.get("SISENGAI_CONTACT_TO", SMTP_USERNAME)
+RESEND_API_URL = "https://api.resend.com/emails"
+CONTACT_HTTP_TIMEOUT = 30
+CONTACT_SMTP_TIMEOUT = 30
+_HEADER_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 ALLOWED_ORIGINS = {
     o.strip().rstrip("/")
     for o in os.environ.get("CONTACT_ALLOWED_ORIGINS", "").split(",")
@@ -145,29 +156,187 @@ def _origin_allowed(origin: str | None) -> bool:
     return origin.rstrip("/") in ALLOWED_ORIGINS
 
 
-def send_contact_email(name: str, email: str, subject: str, message: str) -> None:
-    """Send the contact-form email via Gmail SMTP (STARTTLS). Raises on failure."""
-    if not (SMTP_USERNAME and SMTP_PASSWORD):
-        raise RuntimeError("SMTP not configured (SISENGAI_CONTACT_SMTP_USERNAME/PASSWORD)")
+def _sanitize_header_text(value: str, fallback: str = "") -> str:
+    """Strip CR/LF and ASCII control characters and collapse whitespace for safe email headers."""
+    cleaned = _HEADER_CTRL_RE.sub(" ", str(value or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or fallback
+
+
+def _validate_email_address(value: str, field_name: str = "email", *, allow_display_name: bool = False) -> str:
+    """Validate a single email address and reject CR/LF, control characters, or multiple recipients."""
+    raw = str(value or "")
+    if _HEADER_CTRL_RE.search(raw):
+        raise ValueError(f"Invalid {field_name}: control characters are not allowed")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"Invalid {field_name}: address is empty")
+    if "," in cleaned or ";" in cleaned:
+        raise ValueError(f"Invalid {field_name}: multiple addresses are not allowed")
+    if allow_display_name and ("<" in cleaned or ">" in cleaned):
+        _, parsed = email_utils.parseaddr(cleaned)
+        cleaned = parsed.strip()
+    if _HEADER_CTRL_RE.search(cleaned) or not EMAIL_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid {field_name}: must be a valid email address")
+    return cleaned
+
+
+def _contact_email_config() -> dict:
+    """Read contact-email settings from environment variables at call time."""
+    smtp_host = (os.environ.get("SISENGAI_CONTACT_SMTP_HOST") or "smtp.gmail.com").strip()
+    raw_port = (os.environ.get("SISENGAI_CONTACT_SMTP_PORT") or "587").strip()
+    try:
+        smtp_port = int(raw_port)
+    except ValueError as exc:
+        raise RuntimeError("Invalid SISENGAI_CONTACT_SMTP_PORT") from exc
+    smtp_username = (os.environ.get("SISENGAI_CONTACT_SMTP_USERNAME") or "").strip()
+    smtp_password = os.environ.get("SISENGAI_CONTACT_SMTP_PASSWORD") or ""
+    contact_from = (os.environ.get("SISENGAI_CONTACT_FROM") or "").strip()
+    contact_to = (os.environ.get("SISENGAI_CONTACT_TO") or "").strip()
+    resend_api_key = (os.environ.get("RESEND_API_KEY") or "").strip()
+    return {
+        "smtp_host": smtp_host,
+        "smtp_port": smtp_port,
+        "smtp_username": smtp_username,
+        "smtp_password": smtp_password,
+        "contact_from": contact_from or smtp_username,
+        "contact_to": contact_to or smtp_username,
+        "resend_api_key": resend_api_key,
+    }
+
+
+def _send_via_resend(
+    *,
+    api_key: str,
+    from_header: str,
+    to_addr: str,
+    reply_to_header: str,
+    subject_header: str,
+    body: str,
+) -> None:
+    """Deliver a contact-form email via the Resend REST API."""
+    payload = {
+        "from": from_header,
+        "to": [to_addr],
+        "reply_to": reply_to_header,
+        "subject": subject_header,
+        "text": body,
+    }
+    try:
+        resp = requests.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=CONTACT_HTTP_TIMEOUT,
+        )
+    except requests.Timeout as exc:
+        raise RuntimeError("Resend API request timed out") from exc
+    except requests.RequestException as exc:
+        raise RuntimeError(f"Resend API network error ({type(exc).__name__})") from exc
+
+    if resp.status_code >= 400:
+        err_detail = ""
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                err_detail = str(data.get("message") or data.get("name") or "").strip()
+        except ValueError:
+            err_detail = ""
+        if api_key and api_key in err_detail:
+            err_detail = err_detail.replace(api_key, "[REDACTED]")
+        suffix = f": {err_detail}" if err_detail else ""
+        raise RuntimeError(f"Resend API returned HTTP {resp.status_code}{suffix}")
+
+
+def _send_via_smtp(
+    *,
+    smtp_host: str,
+    smtp_port: int,
+    smtp_username: str,
+    smtp_password: str,
+    from_header: str,
+    to_addr: str,
+    reply_to_header: str,
+    subject_header: str,
+    body: str,
+) -> None:
+    """Deliver a contact-form email via Gmail SMTP (STARTTLS)."""
     msg = EmailMessage()
+    msg["From"] = from_header
+    msg["To"] = to_addr
+    msg["Reply-To"] = reply_to_header
+    msg["Subject"] = subject_header
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=CONTACT_SMTP_TIMEOUT) as s:
+            s.starttls()
+            s.login(smtp_username, smtp_password)
+            s.send_message(msg)
+    except (smtplib.SMTPException, OSError) as exc:
+        raise RuntimeError(f"SMTP delivery failed ({type(exc).__name__})") from exc
+
+
+def send_contact_email(name: str, email: str, subject: str, message: str) -> None:
+    """Send the contact-form email via Resend API (when RESEND_API_KEY is set) or Gmail SMTP STARTTLS."""
+    cfg = _contact_email_config()
+    clean_name = _sanitize_header_text(name, fallback="Website Visitor")
+    clean_subject = _sanitize_header_text(subject, fallback="Website inquiry")
+    clean_email = _validate_email_address(email, field_name="visitor email")
+
+    use_resend = bool(cfg["resend_api_key"])
+    if not use_resend and not (cfg["smtp_username"] and cfg["smtp_password"]):
+        raise RuntimeError("SMTP not configured (SISENGAI_CONTACT_SMTP_USERNAME/PASSWORD)")
+
+    if not cfg["contact_from"]:
+        raise RuntimeError("Contact email sender not configured (SISENGAI_CONTACT_FROM)")
+    if not cfg["contact_to"]:
+        raise RuntimeError("Contact email recipient not configured (SISENGAI_CONTACT_TO)")
+
+    from_addr = _validate_email_address(
+        cfg["contact_from"], field_name="SISENGAI_CONTACT_FROM", allow_display_name=True
+    )
+    to_addr = _validate_email_address(
+        cfg["contact_to"], field_name="SISENGAI_CONTACT_TO", allow_display_name=True
+    )
+
     # Gmail requires From == authenticated user (or a verified alias); the
-    # visitor's address goes in Reply-To so a reply lands in their inbox.
-    msg["From"] = CONTACT_FROM or SMTP_USERNAME
-    msg["To"] = CONTACT_TO or SMTP_USERNAME
-    msg["Reply-To"] = email
-    msg["Subject"] = f"[SisengAI contact] {subject}"
+    # visitor's name sits in the display label and their address in Reply-To.
+    from_header = email_utils.formataddr((f"{clean_name} (SisengAI Contact)", from_addr))
+    reply_to_header = email_utils.formataddr((clean_name, clean_email))
+    subject_header = f"[SisengAI contact] {clean_name} — {clean_subject}"
     body = (
-        f"Name: {name}\n"
-        f"Email: {email}\n"
-        f"Subject: {subject}\n"
+        f"Name: {clean_name}\n"
+        f"Email: {clean_email}\n"
+        f"Subject: {clean_subject}\n"
         f"Sent: {datetime.now(timezone.utc).isoformat()} UTC\n\n"
         f"Message:\n{message}\n"
     )
-    msg.set_content(body)
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as s:
-        s.starttls()
-        s.login(SMTP_USERNAME, SMTP_PASSWORD)
-        s.send_message(msg)
+
+    if use_resend:
+        _send_via_resend(
+            api_key=cfg["resend_api_key"],
+            from_header=from_header,
+            to_addr=to_addr,
+            reply_to_header=reply_to_header,
+            subject_header=subject_header,
+            body=body,
+        )
+        return
+
+    _send_via_smtp(
+        smtp_host=cfg["smtp_host"],
+        smtp_port=cfg["smtp_port"],
+        smtp_username=cfg["smtp_username"],
+        smtp_password=cfg["smtp_password"],
+        from_header=from_header,
+        to_addr=to_addr,
+        reply_to_header=reply_to_header,
+        subject_header=subject_header,
+        body=body,
+    )
 
 DATA_DIR = Path(os.environ.get("CHATBOT_DATA", Path.home() / "sisengai/chatbot/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -935,14 +1104,15 @@ def create_app() -> FastAPI:
         # Honeypot: bots fill hidden fields — pretend success, send nothing.
         if req.company.strip():
             return {"ok": True}
-        name = req.name.strip()
-        email = req.email.strip().lower()
-        subject = req.subject.strip()
+        name = _sanitize_header_text(req.name)
+        raw_email = req.email
+        email = raw_email.strip().lower()
+        subject = _sanitize_header_text(req.subject)
         message = req.message.strip()
         errors = {}
         if not (2 <= len(name) <= 100):
             errors["name"] = "must be 2–100 characters"
-        if not email or not EMAIL_RE.fullmatch(email):
+        if _HEADER_CTRL_RE.search(raw_email) or not email or not EMAIL_RE.fullmatch(email):
             errors["email"] = "must be a valid email address"
         if not (3 <= len(subject) <= 160):
             errors["subject"] = "must be 3–160 characters"
@@ -952,10 +1122,10 @@ def create_app() -> FastAPI:
             raise HTTPException(400, detail={"errors": errors})
         try:
             send_contact_email(name, email, subject, message)
-        except Exception:
-            # Log the technical detail server-side only; never expose SMTP
+        except Exception as exc:
+            # Log the technical detail server-side only; never expose SMTP/API
             # credentials or stack traces to the client.
-            print(f"[contact] SMTP failure from {ip} (origin={request.headers.get('origin') or '-'})", exc_info=True)
+            print(f"[contact] delivery failure from {ip} (origin={request.headers.get('origin') or '-'}): {exc}")
             raise HTTPException(503, "Email is temporarily unavailable. Please book a call instead.")
         print(f"[contact] ok from {ip} (origin={request.headers.get('origin') or '-'})")
         return {"ok": True}

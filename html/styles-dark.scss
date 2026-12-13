@@ -822,6 +822,7 @@ h2 {
     color: $zinc-50;
     padding: 0.78rem 0.9rem;
     font: inherit;
+    font-size: 0.95rem;
     line-height: 1.5;
 
     &::placeholder {
@@ -878,6 +879,11 @@ h2 {
       font-weight: 600;
     }
   }
+}
+
+// Keep the dedicated contact form and booking flow unobstructed by the floating chat launcher
+body:has(#email-contact-form) #sisengai-chat {
+  display: none !important;
 }
 
 .contact-honeypot {
