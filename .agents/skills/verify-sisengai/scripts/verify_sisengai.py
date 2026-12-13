@@ -2,19 +2,17 @@
 """Deterministic verification CLI for the SisengAI Quarto website.
 
 Subcommands:
-  doctor      Check local prerequisites (Quarto, Python, loopback HTTP, _site, Orca).
+  doctor      Check local prerequisites (Quarto, theme sources, Python, loopback HTTP, _site, Orca).
   preview     Serve the rendered _site directory on a local HTTP port cleanly.
   screenshot  Capture a live PNG screenshot of a served route using Orca headless browser.
-  check       Run static link/asset checks plus live Orca browser console & link checks.
+  check       Run static link/asset/fragment/theme checks plus live Orca browser console & link checks.
 """
 
 from __future__ import annotations
 
 import argparse
-import functools
 import http.server
 import json
-import os
 import pathlib
 import re
 import shutil
@@ -24,9 +22,11 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.error import HTTPError
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 REQUIRED_SITE_FILES = [
@@ -59,10 +59,49 @@ DEFAULT_ROUTES = [
     "/about.html",
 ]
 
+CONTAMINATED_SITE_DIRS = (".venv", "venv", ".quarto")
+
+BUILTIN_QUARTO_THEMES = {
+    "default",
+    "none",
+    "pandoc",
+    "brand",
+    "cerulean",
+    "cosmo",
+    "cyborg",
+    "darkly",
+    "flatly",
+    "journal",
+    "litera",
+    "lumen",
+    "lux",
+    "materia",
+    "minty",
+    "morph",
+    "pulse",
+    "quartz",
+    "sandstone",
+    "simplex",
+    "sketchy",
+    "slate",
+    "solar",
+    "spacelab",
+    "superhero",
+    "united",
+    "vapor",
+    "yeti",
+    "zephyr",
+}
+
+INIT_PATH = "/__siseng_verify_init__"
+
 # Read-only in-memory instrumentation injected ONLY during `check` HTTP responses
-# so runtime console errors, uncaught exceptions, rejected promises, and failed
-# resource loads are deterministically observable via `orca eval`. Never mutates _site.
+# before any page <script> so runtime console errors, uncaught exceptions,
+# rejected promises, and failed resource loads are deterministically observable
+# via `orca eval`. Never mutates _site on disk.
 ERROR_COLLECTOR_SHIM = """<script data-siseng-verify="error-collector">(function(){
+  if (window.__sisengVerifyInstalled) return;
+  window.__sisengVerifyInstalled = true;
   const errs = window.__sisengVerifyErrors = [];
   const serialize = (a) => {
     if (typeof a === "string") return a;
@@ -98,6 +137,256 @@ ERROR_COLLECTOR_SHIM = """<script data-siseng-verify="error-collector">(function
     });
   });
 })();</script>"""
+
+
+class TerminationSignal(BaseException):
+    """Raised on SIGTERM so `with` and `finally` blocks always tear down tabs and servers."""
+
+
+class TabCleanupError(RuntimeError):
+    """Raised when an Orca headless tab created by this CLI cannot be closed."""
+
+
+def _strip_yaml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(line):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            return line[:idx]
+    return line
+
+
+def _unquote_yaml_scalar(value: str) -> str:
+    val = value.strip()
+    if len(val) >= 2 and ((val[0] == val[-1] == '"') or (val[0] == val[-1] == "'")):
+        return val[1:-1].strip()
+    return val
+
+
+def _parse_yaml_inline_list(value: str) -> list[str]:
+    stripped = value.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        inner = stripped[1:-1].strip()
+        if not inner:
+            return []
+        return [_unquote_yaml_scalar(item) for item in inner.split(",") if _unquote_yaml_scalar(item)]
+    scalar = _unquote_yaml_scalar(stripped)
+    return [scalar] if scalar else []
+
+
+def parse_quarto_config(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Extract site-url, configured local theme/CSS files, and HTML include files from _quarto.yml."""
+    quarto_yml = repo_root / "_quarto.yml"
+    result: dict[str, Any] = {
+        "site_url": None,
+        "theme_entries": [],
+        "theme_files": [],
+        "include_files": [],
+    }
+    if not quarto_yml.is_file():
+        return result
+
+    lines = quarto_yml.read_text(encoding="utf-8", errors="replace").splitlines()
+    theme_entries: list[str] = []
+    css_entries: list[str] = []
+    include_entries: list[str] = []
+
+    active_section: str | None = None
+    active_indent = -1
+
+    for raw_line in lines:
+        cleaned = _strip_yaml_comment(raw_line).rstrip()
+        if not cleaned.strip():
+            continue
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        stripped = cleaned.strip()
+
+        if active_section is not None and indent <= active_indent:
+            active_section = None
+            active_indent = -1
+
+        # Top/nested site-url
+        m_site = re.match(r"^site-url\s*:\s*(.+)$", stripped)
+        if m_site and result["site_url"] is None:
+            result["site_url"] = _unquote_yaml_scalar(m_site.group(1))
+            continue
+
+        # Capture items under theme:, css:, include-* blocks
+        if active_section == "theme":
+            if stripped.startswith("- "):
+                theme_entries.extend(_parse_yaml_inline_list(stripped[2:]))
+                continue
+            m_sub = re.match(r"^[A-Za-z0-9_-]+\s*:\s*(.*)$", stripped)
+            if m_sub:
+                val = m_sub.group(1).strip()
+                if val:
+                    theme_entries.extend(_parse_yaml_inline_list(val))
+                continue
+
+        if active_section == "css":
+            if stripped.startswith("- "):
+                css_entries.extend(_parse_yaml_inline_list(stripped[2:]))
+                continue
+
+        if active_section == "include":
+            if stripped.startswith("- "):
+                item = _unquote_yaml_scalar(stripped[2:])
+                if item and not item.startswith("text:"):
+                    include_entries.append(item)
+                continue
+            m_file = re.match(r"^file\s*:\s*(.+)$", stripped)
+            if m_file:
+                include_entries.append(_unquote_yaml_scalar(m_file.group(1)))
+                continue
+
+        m_theme = re.match(r"^theme\s*:\s*(.*)$", stripped)
+        if m_theme:
+            val = m_theme.group(1).strip()
+            if val:
+                theme_entries.extend(_parse_yaml_inline_list(val))
+            else:
+                active_section = "theme"
+                active_indent = indent
+            continue
+
+        m_css = re.match(r"^css\s*:\s*(.*)$", stripped)
+        if m_css:
+            val = m_css.group(1).strip()
+            if val:
+                css_entries.extend(_parse_yaml_inline_list(val))
+            else:
+                active_section = "css"
+                active_indent = indent
+            continue
+
+        m_inc = re.match(r"^include-(?:in-header|before-body|after-body)\s*:\s*(.*)$", stripped)
+        if m_inc:
+            val = m_inc.group(1).strip()
+            if val:
+                include_entries.extend(_parse_yaml_inline_list(val))
+            else:
+                active_section = "include"
+                active_indent = indent
+            continue
+
+    def _is_local_theme_file(entry: str) -> bool:
+        low = entry.lower()
+        if low in BUILTIN_QUARTO_THEMES:
+            return False
+        if low.startswith(("http://", "https://", "//")):
+            return False
+        return ("/" in entry) or ("\\" in entry) or low.endswith((".scss", ".sass", ".css"))
+
+    local_themes: list[str] = []
+    for entry in theme_entries:
+        if _is_local_theme_file(entry) and entry not in local_themes:
+            local_themes.append(entry)
+    for entry in css_entries:
+        if not entry.lower().startswith(("http://", "https://", "//")) and entry not in local_themes:
+            local_themes.append(entry)
+
+    local_includes: list[str] = []
+    for entry in include_entries:
+        if not entry.lower().startswith(("http://", "https://", "//")) and entry not in local_includes:
+            local_includes.append(entry)
+
+    result["theme_entries"] = theme_entries
+    result["theme_files"] = local_themes
+    result["include_files"] = local_includes
+    return result
+
+
+def validate_quarto_sources(repo_root: pathlib.Path) -> dict[str, Any]:
+    """Verify every local theme/CSS/include file referenced in _quarto.yml exists on disk."""
+    cfg = parse_quarto_config(repo_root)
+    missing_themes: list[str] = []
+    missing_includes: list[str] = []
+    for rel in cfg["theme_files"]:
+        if not (repo_root / rel).is_file():
+            missing_themes.append(rel)
+    for rel in cfg["include_files"]:
+        if not (repo_root / rel).is_file():
+            missing_includes.append(rel)
+    return {
+        "site_url": cfg["site_url"],
+        "theme_files": cfg["theme_files"],
+        "include_files": cfg["include_files"],
+        "missing_theme_files": missing_themes,
+        "missing_include_files": missing_includes,
+        "ok": not missing_themes and not missing_includes,
+    }
+
+
+def same_origin_hosts_from_site_url(site_url: str | None) -> set[str]:
+    if not site_url:
+        return set()
+    parsed = urlparse(site_url.strip())
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return set()
+    hosts = {host}
+    if host.startswith("www.") and len(host) > 4:
+        hosts.add(host[4:])
+    return hosts
+
+
+def inject_error_shim_into_html(html_text: str) -> str:
+    """Inject ERROR_COLLECTOR_SHIM at the earliest valid HTML location before any <script>."""
+    script_match = re.search(r"<script\b", html_text, flags=re.IGNORECASE)
+    first_script = script_match.start() if script_match else len(html_text)
+
+    for pattern in (r"<head\b[^>]*>", r"<html\b[^>]*>", r"<!doctype\b[^>]*>"):
+        match = re.search(pattern, html_text, flags=re.IGNORECASE)
+        if match and match.end() <= first_script:
+            pos = match.end()
+            return html_text[:pos] + ERROR_COLLECTOR_SHIM + html_text[pos:]
+
+    return ERROR_COLLECTOR_SHIM + html_text
+
+
+def parse_srcset(srcset_value: str) -> list[str]:
+    """Extract candidate URLs from an HTML srcset attribute."""
+    urls: list[str] = []
+    # Split candidates on commas followed by optional whitespace and a non-whitespace URL token.
+    # Handles standard `url 1x, url2 480w` and whitespace-separated descriptors.
+    text = srcset_value.strip()
+    if not text:
+        return urls
+    i = 0
+    n = len(text)
+    while i < n:
+        while i < n and text[i] in " \t\r\n,":
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and text[i] not in " \t\r\n":
+            i += 1
+        candidate = text[start:i]
+        if candidate.endswith(","):
+            candidate = candidate.rstrip(",")
+            if candidate:
+                urls.append(candidate)
+            continue
+        if candidate:
+            urls.append(candidate)
+        # Skip descriptor tokens up to the next comma
+        in_parens = False
+        while i < n:
+            ch = text[i]
+            if ch == "(":
+                in_parens = True
+            elif ch == ")":
+                in_parens = False
+            elif ch == "," and not in_parens:
+                i += 1
+                break
+            i += 1
+    return urls
 
 
 def find_repo_root(explicit_root: str | None = None) -> pathlib.Path:
@@ -156,11 +445,16 @@ def render_site(repo_root: pathlib.Path) -> None:
     quarto_bin = shutil.which("quarto")
     if not quarto_bin:
         raise RuntimeError("quarto binary not found in PATH; cannot render site.")
+    src_check = validate_quarto_sources(repo_root)
+    if not src_check["ok"]:
+        missing = src_check["missing_theme_files"] + src_check["missing_include_files"]
+        raise RuntimeError(f"Configured Quarto theme/include file(s) missing: {', '.join(missing)}")
     proc = run_cmd([quarto_bin, "render"], cwd=repo_root, timeout=300)
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"quarto render failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
-        )
+        raise RuntimeError(f"quarto render failed (exit {proc.returncode}):\n{combined}")
+    if "Theme file not found" in combined:
+        raise RuntimeError(f"quarto render reported missing theme file:\n{combined}")
 
 
 def ensure_site_built(repo_root: pathlib.Path, *, force_render: bool = False) -> pathlib.Path:
@@ -173,7 +467,7 @@ def ensure_site_built(repo_root: pathlib.Path, *, force_render: bool = False) ->
 
 
 class SiteHTTPServer:
-    """Thread-backed local HTTP server for _site with optional HTML error-hook injection."""
+    """Thread-backed local HTTP server for _site with directory redirects, status logging, and optional shim."""
 
     def __init__(
         self,
@@ -190,6 +484,7 @@ class SiteHTTPServer:
         self.inject_error_shim = inject_error_shim
         self.quiet = quiet
         self.not_founds: list[str] = []
+        self.request_log: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._httpd: http.server.ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -204,48 +499,115 @@ class SiteHTTPServer:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
-    def reset_not_founds(self) -> None:
+    def begin_route(self) -> None:
         with self._lock:
             self.not_founds.clear()
+            self.request_log.clear()
 
     def get_not_founds(self) -> list[str]:
         with self._lock:
             return list(self.not_founds)
+
+    def get_request_log(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self.request_log]
+
+    def _record_response(self, method: str, raw_path: str, status: int, location: str | None = None) -> None:
+        split = urlsplit(raw_path)
+        if split.path == INIT_PATH:
+            return
+        with self._lock:
+            self.request_log.append(
+                {
+                    "method": method,
+                    "path": split.path,
+                    "raw_path": raw_path,
+                    "status": int(status),
+                    "location": location,
+                }
+            )
+            if int(status) == 404:
+                self.not_founds.append(raw_path)
 
     def start(self) -> "SiteHTTPServer":
         owner = self
 
         class VerifyHandler(http.server.SimpleHTTPRequestHandler):
             def __init__(self, *args: Any, **kwargs: Any) -> None:
+                self._response_logged = False
                 super().__init__(*args, directory=str(owner.site_dir), **kwargs)
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 if not owner.quiet:
                     super().log_message(format, *args)
 
+            def _log_once(self, status: int, location: str | None = None) -> None:
+                if not self._response_logged:
+                    self._response_logged = True
+                    owner._record_response(self.command, self.path, status, location)
+
             def send_error(
                 self, code: int, message: str | None = None, explain: str | None = None
             ) -> None:
-                if code == 404:
-                    with owner._lock:
-                        owner.not_founds.append(self.path)
+                self._log_once(code)
                 super().send_error(code, message, explain)
 
+            def send_response(self, code: int, message: str | None = None) -> None:
+                self._log_once(code)
+                super().send_response(code, message)
+
+            def _serve_init_page(self) -> None:
+                body = b"<!doctype html><html><head><title>verify-init</title></head><body></body></html>"
+                self._response_logged = True  # Intentionally omit init endpoint from route logs
+                super().send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                self._response_logged = False
+                if urlsplit(self.path).path == INIT_PATH:
+                    self._serve_init_page()
+                    return
+                split = urlsplit(self.path)
+                translated = pathlib.Path(self.translate_path(self.path))
+                if translated.is_dir() and not split.path.endswith("/"):
+                    loc = split.path + "/" + (f"?{split.query}" if split.query else "")
+                    self._log_once(301, loc)
+                    super().send_response(301)
+                    self.send_header("Location", loc)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                super().do_HEAD()
+
             def do_GET(self) -> None:  # noqa: N802
+                self._response_logged = False
+                split = urlsplit(self.path)
+                if split.path == INIT_PATH:
+                    self._serve_init_page()
+                    return
+
+                translated = pathlib.Path(self.translate_path(self.path))
+                if translated.is_dir() and not split.path.endswith("/"):
+                    loc = split.path + "/" + (f"?{split.query}" if split.query else "")
+                    self._log_once(301, loc)
+                    super().send_response(301)
+                    self.send_header("Location", loc)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
                 if owner.inject_error_shim:
-                    translated = pathlib.Path(self.translate_path(self.path))
-                    if translated.is_dir():
-                        translated = translated / "index.html"
-                    if translated.is_file() and translated.suffix.lower() in (".html", ".htm"):
-                        html_text = translated.read_text(encoding="utf-8", errors="replace")
-                        head_match = re.search(r"<head\b[^>]*>", html_text, flags=re.IGNORECASE)
-                        if head_match:
-                            pos = head_match.end()
-                            html_text = html_text[:pos] + ERROR_COLLECTOR_SHIM + html_text[pos:]
-                        else:
-                            html_text = ERROR_COLLECTOR_SHIM + html_text
-                        body = html_text.encode("utf-8")
-                        self.send_response(200)
+                    target = translated / "index.html" if translated.is_dir() else translated
+                    if target.is_file() and target.suffix.lower() in (".html", ".htm"):
+                        html_text = target.read_text(encoding="utf-8", errors="replace")
+                        body = inject_error_shim_into_html(html_text).encode("utf-8")
+                        self._log_once(200)
+                        super().send_response(200)
                         self.send_header("Content-Type", "text/html; charset=utf-8")
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Cache-Control", "no-store")
@@ -257,6 +619,12 @@ class SiteHTTPServer:
         class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
             allow_reuse_address = True
             daemon_threads = True
+
+            def handle_error(self, request: Any, client_address: Any) -> None:
+                exc_type, _, _ = sys.exc_info()
+                if exc_type in (BrokenPipeError, ConnectionResetError):
+                    return
+                super().handle_error(request, client_address)
 
         self._httpd = ReusableThreadingHTTPServer((self.host, self.requested_port), VerifyHandler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
@@ -279,13 +647,108 @@ class SiteHTTPServer:
         self.stop()
 
 
-class OrcaHeadlessTab:
-    """Context manager owning one Orca headless browser tab by exact browserPageId."""
+def resolve_main_doc_status(
+    request_log: list[dict[str, Any]],
+    requested_route: str,
+) -> tuple[int, str, list[dict[str, Any]]]:
+    """Trace the main-document navigation from requested_route through local redirects."""
+    current = urlsplit(requested_route).path or "/"
+    hops: list[dict[str, Any]] = []
+    search_start = 0
 
-    def __init__(self, initial_url: str, *, orca_bin: str | None = None) -> None:
-        self.initial_url = initial_url
+    for _ in range(10):
+        found_idx = -1
+        found_entry: dict[str, Any] | None = None
+        for idx in range(search_start, len(request_log)):
+            entry = request_log[idx]
+            if entry.get("method") == "GET" and entry.get("path") == current:
+                found_idx = idx
+                found_entry = entry
+                break
+        if found_entry is None:
+            return 0, current, hops
+        hops.append(found_entry)
+        search_start = found_idx + 1
+        status = int(found_entry.get("status") or 0)
+        location = found_entry.get("location")
+        if status in (301, 302, 303, 307, 308) and location:
+            current = urlsplit(urljoin(current, str(location))).path or "/"
+            continue
+        return status, current, hops
+
+    return 0, current, hops
+
+
+def _normalize_error_signature(message: str) -> str:
+    first_line = (message or "").strip().splitlines()[0] if (message or "").strip() else ""
+    first_line = re.sub(r"^Uncaught\s+", "", first_line, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", first_line).strip().lower()
+
+
+def merge_and_deduplicate_errors(
+    shim_errors: list[dict[str, Any]],
+    native_errors: list[Any],
+    native_console: list[Any],
+) -> list[dict[str, Any]]:
+    """Combine in-page shim errors with native Orca diagnostics without double-counting."""
+    merged: list[dict[str, Any]] = []
+    seen_sigs: set[str] = set()
+
+    for err in shim_errors:
+        msg = str(err.get("message") or err.get("url") or err)
+        sig = _normalize_error_signature(msg)
+        if sig and sig in seen_sigs:
+            continue
+        if sig:
+            seen_sigs.add(sig)
+        merged.append(err)
+
+    for item in native_errors:
+        if isinstance(item, dict):
+            msg = str(item.get("text") or item.get("message") or item)
+        else:
+            msg = str(item)
+        sig = _normalize_error_signature(msg)
+        if sig and sig in seen_sigs:
+            continue
+        if sig:
+            seen_sigs.add(sig)
+        merged.append({"kind": "orca.error", "message": msg})
+
+    for item in native_console:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type", "")).lower() != "error":
+            continue
+        msg = str(item.get("text") or item.get("message") or item)
+        sig = _normalize_error_signature(msg)
+        if sig and sig in seen_sigs:
+            continue
+        if sig:
+            seen_sigs.add(sig)
+        merged.append({"kind": "orca.console.error", "message": msg})
+
+    return merged
+
+
+class OrcaHeadlessTab:
+    """Context manager owning one Orca headless browser tab with signal-safe creation and verified teardown."""
+
+    def __init__(
+        self,
+        server_base_url: str,
+        *,
+        orca_bin: str | None = None,
+        close_retries: int = 3,
+    ) -> None:
+        self.server_base_url = server_base_url.rstrip("/")
+        self.session_token = uuid.uuid4().hex
+        self.init_url = f"{self.server_base_url}{INIT_PATH}?session={self.session_token}"
         self.orca_bin = orca_bin or shutil.which("orca")
+        self.close_retries = max(1, close_retries)
         self.page_id: str | None = None
+        self._before_tab_ids: set[str] = set()
+        self._create_started = False
 
     def _run(self, subargs: list[str], *, timeout: int = 45) -> dict[str, Any]:
         if not self.orca_bin:
@@ -293,14 +756,131 @@ class OrcaHeadlessTab:
         proc = run_cmd([self.orca_bin, *subargs, "--json"], timeout=timeout)
         return parse_orca_json(proc, " ".join(subargs[:2]))
 
+    def _list_tabs(self) -> list[dict[str, Any]]:
+        if not self.orca_bin:
+            return []
+        try:
+            proc = run_cmd([self.orca_bin, "tab", "list", "--json"], timeout=15)
+            payload = parse_orca_json(proc, "tab list")
+            tabs = (payload.get("result") or {}).get("tabs") or []
+            return [t for t in tabs if isinstance(t, dict)]
+        except Exception:
+            return []
+
+    def _find_owned_tab_ids(self) -> list[str]:
+        """Identify every currently open Orca tab belonging to this CLI run."""
+        tabs = self._list_tabs()
+        owned: list[str] = []
+        seen: set[str] = set()
+
+        def _add(tid: str | None) -> None:
+            if tid and tid not in seen:
+                seen.add(tid)
+                owned.append(tid)
+
+        open_by_id = {
+            str(t.get("browserPageId") or t.get("pageId") or t.get("id") or ""): t for t in tabs
+        }
+        if self.page_id and self.page_id in open_by_id:
+            _add(self.page_id)
+
+        for tid, tab in open_by_id.items():
+            if not tid:
+                continue
+            url = str(tab.get("url") or "")
+            if self.session_token in url or url.startswith(self.server_base_url + "/") or url == self.server_base_url:
+                _add(tid)
+
+        # If tab create was interrupted before we learned page_id and before navigation completed,
+        # also reconcile any brand-new headless/about:blank tab that appeared since create started.
+        if self._create_started and not self.page_id and not owned:
+            for tid, tab in open_by_id.items():
+                if not tid or tid in self._before_tab_ids:
+                    continue
+                url = str(tab.get("url") or "")
+                if not url or url == "about:blank" or self.server_base_url in url:
+                    _add(tid)
+
+        return owned
+
     def open(self) -> "OrcaHeadlessTab":
-        payload = self._run(["tab", "create", "--headless", "--url", self.initial_url])
+        if not self.orca_bin:
+            raise RuntimeError("orca binary not found in PATH")
+        self._before_tab_ids = {
+            str(t.get("browserPageId") or t.get("pageId") or t.get("id") or "")
+            for t in self._list_tabs()
+        }
+        self._create_started = True
+
+        # Start in its own session so a SIGINT sent to the terminal process group does not
+        # kill `orca tab create` mid-RPC before we can learn/reconcile the created tab ID.
+        proc = subprocess.Popen(
+            [self.orca_bin, "tab", "create", "--headless", "--url", self.init_url, "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=45)
+        except BaseException:
+            # Deferred cleanup path if SIGINT/SIGTERM interrupted while tab create was in flight.
+            prev_int = signal.getsignal(signal.SIGINT)
+            prev_term = signal.getsignal(signal.SIGTERM)
+            try:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                try:
+                    stdout_late, _ = proc.communicate(timeout=4)
+                    if proc.returncode == 0 and stdout_late:
+                        data = json.loads(stdout_late)
+                        res = data.get("result") or {}
+                        pid = res.get("browserPageId") or res.get("pageId") or res.get("id")
+                        if pid:
+                            self.page_id = str(pid)
+                except Exception:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                # Always attempt to close any tab created during the interrupted call
+                try:
+                    self.close()
+                except Exception:
+                    pass
+            finally:
+                signal.signal(signal.SIGINT, prev_int)
+                signal.signal(signal.SIGTERM, prev_term)
+            raise
+
+        completed = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+        payload = parse_orca_json(completed, "tab create")
         result = payload.get("result") or {}
         page_id = result.get("browserPageId") or result.get("pageId") or result.get("id")
         if not page_id:
             raise RuntimeError(f"orca tab create did not return browserPageId: {payload}")
         self.page_id = str(page_id)
+        # Prime native console/error listeners on the blank init page BEFORE route 1 navigation.
+        self.clear_native_diagnostics()
         return self
+
+    def clear_native_diagnostics(self) -> None:
+        if not self.page_id:
+            return
+        for cmd in ("console --clear", "errors --clear"):
+            try:
+                self.exec_cmd(cmd)
+            except Exception:
+                # Fallback to querying base command to ensure listeners attach
+                base = cmd.split()[0]
+                try:
+                    self.exec_cmd(base)
+                except Exception:
+                    pass
 
     def goto(self, url: str) -> None:
         if not self.page_id:
@@ -327,13 +907,22 @@ class OrcaHeadlessTab:
 
     def wait_ready(self, *, wait_ms: int = 900, timeout_s: float = 15.0) -> None:
         deadline = time.monotonic() + timeout_s
+        last_ready: Any = None
+        ready = False
         while time.monotonic() < deadline:
             state = self.eval_json(
                 "JSON.stringify({ready: document.readyState, bodyLen: document.body ? document.body.innerText.length : 0})"
             )
-            if isinstance(state, dict) and state.get("ready") == "complete":
-                break
+            if isinstance(state, dict):
+                last_ready = state.get("ready")
+                if last_ready == "complete":
+                    ready = True
+                    break
             time.sleep(0.15)
+        if not ready:
+            raise RuntimeError(
+                f"Page readiness timed out after {timeout_s:.1f}s (last document.readyState={last_ready!r})"
+            )
         if wait_ms > 0:
             time.sleep(wait_ms / 1000.0)
 
@@ -347,25 +936,80 @@ class OrcaHeadlessTab:
         return pathlib.Path(path_str)
 
     def close(self) -> None:
-        if self.page_id and self.orca_bin:
-            page_id = self.page_id
+        if not self.orca_bin:
+            return
+        prev_int = signal.getsignal(signal.SIGINT)
+        prev_term = signal.getsignal(signal.SIGTERM)
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+            # Collect known page_id plus any tab owned via session_token / server_base_url
+            owned_ids = self._find_owned_tab_ids()
+            if self.page_id and self.page_id not in owned_ids:
+                # Re-verify whether self.page_id is still open before closing
+                open_ids = {
+                    str(t.get("browserPageId") or t.get("pageId") or t.get("id") or "")
+                    for t in self._list_tabs()
+                }
+                if self.page_id in open_ids:
+                    owned_ids.insert(0, self.page_id)
+
+            last_errors: dict[str, str] = {}
+            for tid in owned_ids:
+                closed_ok = False
+                for attempt in range(self.close_retries):
+                    try:
+                        proc = run_cmd(
+                            [self.orca_bin, "tab", "close", "--page", tid, "--json"],
+                            timeout=15,
+                        )
+                        payload = parse_orca_json(proc, "tab close")
+                        if (payload.get("result") or {}).get("closed") is True:
+                            closed_ok = True
+                            break
+                        last_errors[tid] = f"close returned {payload}"
+                    except Exception as exc:
+                        last_errors[tid] = str(exc)
+                    # Check if the tab is already gone despite error
+                    still_open = self._find_owned_tab_ids()
+                    if tid not in still_open:
+                        closed_ok = True
+                        break
+                    time.sleep(0.25 * (attempt + 1))
+                if not closed_ok:
+                    last_errors.setdefault(tid, "tab close did not confirm closed=true")
+
+            # Final authoritative check against live tab inventory
+            remaining = self._find_owned_tab_ids()
+            if remaining:
+                detail = "; ".join(f"{tid}: {last_errors.get(tid, 'still open')}" for tid in remaining)
+                raise TabCleanupError(f"Orca tab(s) remained open after teardown ({detail})")
+
             self.page_id = None
-            try:
-                run_cmd([self.orca_bin, "tab", "close", "--page", page_id, "--json"], timeout=15)
-            except Exception:
-                pass
+        finally:
+            signal.signal(signal.SIGINT, prev_int)
+            signal.signal(signal.SIGTERM, prev_term)
 
     def __enter__(self) -> "OrcaHeadlessTab":
         return self.open()
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        self.close()
+        try:
+            self.close()
+        except TabCleanupError:
+            if exc_type is None:
+                raise
+            # Preserve original exception while still surfacing cleanup failure on stderr
+            print("ERROR: Orca tab remained open after exception cleanup.", file=sys.stderr)
 
 
 class _StaticLinkParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.refs: list[tuple[str, str, str]] = []
+        self.ids: set[str] = set()
+        self.base_href: str | None = None
         self.in_title = False
         self.title_parts: list[str] = []
 
@@ -374,10 +1018,19 @@ class _StaticLinkParser(HTMLParser):
         t = tag.lower()
         if t == "title":
             self.in_title = True
+        if t == "base" and attr_map.get("href") and self.base_href is None:
+            self.base_href = attr_map["href"].strip()
+        if attr_map.get("id"):
+            self.ids.add(attr_map["id"])
+        if t == "a" and attr_map.get("name"):
+            self.ids.add(attr_map["name"])
         if t in ("a", "link") and "href" in attr_map:
             self.refs.append((t, "href", attr_map["href"]))
         if t in ("img", "script", "iframe", "source") and "src" in attr_map:
             self.refs.append((t, "src", attr_map["src"]))
+        if t in ("img", "source") and attr_map.get("srcset"):
+            for candidate in parse_srcset(attr_map["srcset"]):
+                self.refs.append((t, "srcset", candidate))
 
     def handle_endtag(self, tag: str) -> None:
         if tag.lower() == "title":
@@ -392,8 +1045,81 @@ class _StaticLinkParser(HTMLParser):
         return "".join(self.title_parts).strip()
 
 
-def run_static_site_audit(site_dir: pathlib.Path) -> dict[str, Any]:
+def _resolve_site_target(
+    site_root: pathlib.Path,
+    page_file: pathlib.Path,
+    raw_ref: str,
+    *,
+    base_href: str | None,
+    same_origin_hosts: set[str],
+) -> tuple[pathlib.Path | None, str, str | None]:
+    """Resolve an internal or same-origin URL reference to (target_path, fragment, error_reason).
+
+    Returns (None, "", None) when the URL is external or non-navigable and should be skipped.
+    """
+    val = raw_ref.strip()
+    if not val or val.startswith(("mailto:", "tel:", "javascript:", "data:", "blob:")):
+        return None, "", None
+
+    parsed = urlparse(val)
+    if parsed.scheme in ("http", "https"):
+        host = (parsed.hostname or "").lower()
+        if host not in same_origin_hosts:
+            return None, "", None
+        path_part = unquote(parsed.path) or "/"
+        fragment = unquote(parsed.fragment)
+        target = (site_root / path_part.lstrip("/")).resolve()
+    elif val.startswith("//"):
+        parsed_proto = urlparse("https:" + val)
+        host = (parsed_proto.hostname or "").lower()
+        if host not in same_origin_hosts:
+            return None, "", None
+        path_part = unquote(parsed_proto.path) or "/"
+        fragment = unquote(parsed_proto.fragment)
+        target = (site_root / path_part.lstrip("/")).resolve()
+    elif parsed.scheme:
+        return None, "", None
+    else:
+        fragment = unquote(parsed.fragment)
+        if not parsed.path:
+            # Fragment-only or query-only reference on the current document
+            return page_file.resolve(), fragment, None
+        # Compute effective document URL respecting optional <base href="...">
+        rel_page_url = "/" + page_file.relative_to(site_root).as_posix()
+        doc_base = urljoin("https://local.invalid" + rel_page_url, base_href) if base_href else ("https://local.invalid" + rel_page_url)
+        resolved = urlparse(urljoin(doc_base, val))
+        if (resolved.hostname or "").lower() not in ("local.invalid", *same_origin_hosts):
+            return None, "", None
+        path_part = unquote(resolved.path) or "/"
+        target = (site_root / path_part.lstrip("/")).resolve()
+
+    try:
+        target.relative_to(site_root)
+    except ValueError:
+        return target, fragment, "escapes _site"
+
+    if target.is_dir():
+        target = target / "index.html"
+    if not target.exists():
+        return target, fragment, "missing file"
+    return target, fragment, None
+
+
+def run_static_site_audit(
+    site_dir: pathlib.Path,
+    *,
+    repo_root: pathlib.Path | None = None,
+) -> dict[str, Any]:
     site_root = site_dir.resolve()
+    repo_dir = (repo_root or site_root.parent).resolve()
+
+    source_validation = validate_quarto_sources(repo_dir)
+    same_origin_hosts = same_origin_hosts_from_site_url(source_validation.get("site_url"))
+
+    contaminated_paths = [
+        name for name in CONTAMINATED_SITE_DIRS if (site_root / name).exists()
+    ]
+
     missing_required: list[str] = []
     for rel in REQUIRED_SITE_FILES:
         if not (site_root / rel).is_file():
@@ -403,59 +1129,92 @@ def run_static_site_audit(site_dir: pathlib.Path) -> dict[str, Any]:
     empty_pages: list[str] = []
     missing_titles: list[str] = []
     broken_refs: list[dict[str, str]] = []
+    broken_fragments: list[dict[str, str]] = []
     checked_ref_count = 0
+    checked_fragment_count = 0
 
+    parsed_pages: dict[pathlib.Path, _StaticLinkParser] = {}
     for html_file in html_files:
-        rel_page = str(html_file.relative_to(site_root))
+        rel_page = html_file.relative_to(site_root).as_posix()
         text = html_file.read_text(encoding="utf-8", errors="replace")
         if len(text.strip()) < 100:
             empty_pages.append(rel_page)
         parser = _StaticLinkParser()
         parser.feed(text)
+        parsed_pages[html_file.resolve()] = parser
         if not parser.title:
             missing_titles.append(rel_page)
+
+    for html_file, parser in parsed_pages.items():
+        rel_page = html_file.relative_to(site_root).as_posix()
         for tag, attr, raw in parser.refs:
-            val = raw.strip()
-            if not val or val.startswith(
-                ("#", "mailto:", "tel:", "javascript:", "data:", "http://", "https://", "//")
-            ):
-                continue
-            parsed = urlparse(val)
-            path_part = unquote(parsed.path)
-            if not path_part:
+            target, fragment, err_reason = _resolve_site_target(
+                site_root,
+                html_file,
+                raw,
+                base_href=parser.base_href,
+                same_origin_hosts=same_origin_hosts,
+            )
+            if target is None and err_reason is None:
                 continue
             checked_ref_count += 1
-            if path_part.startswith("/"):
-                target = (site_root / path_part.lstrip("/")).resolve()
-            else:
-                target = (html_file.parent / path_part).resolve()
-            try:
-                target.relative_to(site_root)
-            except ValueError:
+            if err_reason is not None:
                 broken_refs.append(
-                    {"page": rel_page, "tag": tag, "attr": attr, "href": val, "reason": "escapes _site"}
+                    {
+                        "page": rel_page,
+                        "tag": tag,
+                        "attr": attr,
+                        "href": raw,
+                        "reason": err_reason,
+                    }
                 )
                 continue
-            if target.is_dir():
-                target = target / "index.html"
-            if not target.exists():
-                broken_refs.append(
-                    {"page": rel_page, "tag": tag, "attr": attr, "href": val, "reason": "missing file"}
-                )
+
+            if (
+                target is not None
+                and fragment
+                and fragment.lower() != "top"
+                and target.suffix.lower() in (".html", ".htm")
+            ):
+                checked_fragment_count += 1
+                target_parser = parsed_pages.get(target.resolve())
+                if target_parser is None and target.is_file():
+                    tp = _StaticLinkParser()
+                    tp.feed(target.read_text(encoding="utf-8", errors="replace"))
+                    parsed_pages[target.resolve()] = tp
+                    target_parser = tp
+                if target_parser is None or fragment not in target_parser.ids:
+                    broken_fragments.append(
+                        {
+                            "page": rel_page,
+                            "href": raw,
+                            "target": target.relative_to(site_root).as_posix(),
+                            "fragment": fragment,
+                        }
+                    )
 
     return {
         "html_files_checked": len(html_files),
         "internal_refs_checked": checked_ref_count,
+        "fragments_checked": checked_fragment_count,
+        "site_url": source_validation.get("site_url"),
+        "missing_theme_files": source_validation["missing_theme_files"],
+        "missing_include_files": source_validation["missing_include_files"],
+        "contaminated_paths": contaminated_paths,
         "missing_required_files": missing_required,
         "empty_pages": empty_pages,
         "missing_titles": missing_titles,
         "broken_internal_refs": broken_refs,
+        "broken_fragments": broken_fragments,
         "ok": (
             len(html_files) > 0
+            and source_validation["ok"]
+            and not contaminated_paths
             and not missing_required
             and not empty_pages
             and not missing_titles
             and not broken_refs
+            and not broken_fragments
         ),
     }
 
@@ -475,7 +1234,23 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         str(quarto_yml) if quarto_yml.is_file() else f"Missing _quarto.yml under {repo_root}",
     )
 
-    # 2. Quarto CLI
+    # 2. Configured local theme/CSS & include files
+    src_check = validate_quarto_sources(repo_root)
+    if src_check["ok"]:
+        add(
+            "quarto_theme_sources",
+            True,
+            f"themes={src_check['theme_files']} includes={src_check['include_files']}",
+        )
+    else:
+        missing = src_check["missing_theme_files"] + src_check["missing_include_files"]
+        add(
+            "quarto_theme_sources",
+            False,
+            f"Missing configured Quarto source file(s): {', '.join(missing)}",
+        )
+
+    # 3. Quarto CLI
     quarto_bin = shutil.which("quarto")
     if quarto_bin:
         proc = run_cmd([quarto_bin, "--version"], cwd=repo_root, timeout=15)
@@ -490,7 +1265,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         add("quarto_cli", False, "quarto not found in PATH")
 
-    # 3. Python 3 & loopback HTTP binding
+    # 4. Python 3 & loopback HTTP binding
     py_ok = sys.version_info >= (3, 10)
     add("python3", py_ok, f"{sys.executable} ({sys.version.split()[0]})")
 
@@ -502,11 +1277,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except OSError as exc:
         add("loopback_http", False, f"Cannot bind 127.0.0.1:0: {exc}")
 
-    # 4. Rendered _site output
+    # 5. Rendered _site output (presence, completeness, no .venv contamination)
     site_dir = repo_root / "_site"
     if (site_dir / "index.html").is_file():
+        contaminated = [d for d in CONTAMINATED_SITE_DIRS if (site_dir / d).exists()]
         missing = [f for f in REQUIRED_SITE_FILES if not (site_dir / f).is_file()]
-        if missing:
+        if contaminated:
+            add(
+                "rendered_site",
+                False,
+                f"Foreign directory copied into _site: {', '.join(contaminated)}. "
+                "Remove _site and re-render with 'quarto render' or "
+                "'UV_PROJECT_ENVIRONMENT=/tmp/sisengai-venv uv run quarto render'.",
+            )
+        elif missing:
             add(
                 "rendered_site",
                 False,
@@ -514,11 +1298,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
         else:
             html_count = len(list(site_dir.rglob("*.html")))
-            add("rendered_site", True, f"{site_dir} ({html_count} HTML files, all required outputs present)")
+            add(
+                "rendered_site",
+                True,
+                f"{site_dir} ({html_count} HTML files, all required outputs present)",
+            )
     else:
         add("rendered_site", False, f"{site_dir / 'index.html'} missing — run 'quarto render' first")
 
-    # 5. Orca headless browser runtime (skipped only under --static-only)
+    # 6. Orca headless browser runtime (skipped only under --static-only)
     if args.static_only:
         add("orca_runtime", True, "skipped (--static-only mode)", warning=True)
     else:
@@ -561,14 +1349,6 @@ def cmd_preview(args: argparse.Namespace) -> int:
     repo_root = find_repo_root(args.root)
     site_dir = ensure_site_built(repo_root, force_render=args.render)
 
-    stop_event = threading.Event()
-
-    def _handle_sig(signum: int, _frame: Any) -> None:
-        stop_event.set()
-
-    signal.signal(signal.SIGINT, _handle_sig)
-    signal.signal(signal.SIGTERM, _handle_sig)
-
     with SiteHTTPServer(site_dir, host=args.host, port=args.port, quiet=args.quiet) as srv:
         url = f"{srv.base_url}/"
         if args.json:
@@ -576,12 +1356,41 @@ def cmd_preview(args: argparse.Namespace) -> int:
         else:
             print(f"READY {url} (serving {site_dir}; press Ctrl+C to stop)", flush=True)
         try:
-            while not stop_event.is_set():
-                stop_event.wait(0.25)
-        finally:
+            while True:
+                time.sleep(0.25)
+        except (KeyboardInterrupt, TerminationSignal):
             if not args.quiet and not args.json:
                 print("Stopping preview server cleanly.", flush=True)
     return 0
+
+
+def _validate_loaded_route(
+    srv: SiteHTTPServer,
+    requested_route: str,
+    loaded_url: str,
+) -> tuple[int, str, list[str]]:
+    """Verify main-document HTTP 200 status and final local URL after redirects."""
+    errors: list[str] = []
+    status, final_path, _hops = resolve_main_doc_status(srv.get_request_log(), requested_route)
+    if status != 200:
+        errors.append(f"Main document for {requested_route} returned HTTP {status} (expected 200)")
+
+    parsed_loaded = urlparse(loaded_url or "")
+    expected_prefix = srv.base_url
+    if not (loaded_url or "").startswith(expected_prefix):
+        errors.append(f"Loaded URL {loaded_url!r} escaped local server {expected_prefix!r}")
+    else:
+        loaded_path = parsed_loaded.path or "/"
+        acceptable = {final_path}
+        if final_path.endswith("/"):
+            acceptable.add(final_path + "index.html")
+        elif final_path.endswith("/index.html"):
+            acceptable.add(final_path[: -len("index.html")])
+        if loaded_path not in acceptable:
+            errors.append(
+                f"Loaded URL path {loaded_path!r} did not match expected local path {final_path!r}"
+            )
+    return status, final_path, errors
 
 
 def cmd_screenshot(args: argparse.Namespace) -> int:
@@ -593,18 +1402,33 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     route = args.route if args.route.startswith("/") else f"/{args.route}"
 
     with SiteHTTPServer(site_dir, inject_error_shim=False, quiet=True) as srv:
-        target_url = f"{srv.base_url}{route}"
-        with OrcaHeadlessTab(target_url) as tab:
+        with OrcaHeadlessTab(srv.base_url) as tab:
+            srv.begin_route()
+            target_url = f"{srv.base_url}{route}"
+            tab.goto(target_url)
             tab.wait_ready(wait_ms=args.wait_ms)
+
             if args.theme in ("light", "dark"):
                 target_alt = "true" if args.theme == "dark" else "false"
                 tab.eval_json(
                     f"(() => {{ if (window.quartoToggleColorScheme) {{ const isAlt = document.body.classList.contains('quarto-dark'); if (String(isAlt) !== '{target_alt}') window.quartoToggleColorScheme(); }} return document.body.className; }})()"
                 )
                 time.sleep(0.3)
+
             meta = tab.eval_json(
                 "JSON.stringify({title: document.title, url: location.href, width: window.innerWidth, height: window.innerHeight})"
             )
+            if not isinstance(meta, dict):
+                raise RuntimeError(f"Unexpected page metadata on {route}: {meta!r}")
+
+            status, _final_path, nav_errors = _validate_loaded_route(
+                srv, route, str(meta.get("url") or "")
+            )
+            if nav_errors:
+                raise RuntimeError(f"Refusing to save screenshot for {route}: {'; '.join(nav_errors)}")
+            if not str(meta.get("title") or "").strip():
+                raise RuntimeError(f"Refusing to save screenshot for {route}: empty document.title")
+
             tmp_png = tab.screenshot_png()
             if not tmp_png.is_file():
                 raise RuntimeError(f"Orca screenshot file does not exist: {tmp_png}")
@@ -619,6 +1443,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     payload = {
         "ok": True,
         "route": route,
+        "http_status": status,
         "out": str(out_path),
         "bytes": size_bytes,
         "page": meta,
@@ -627,32 +1452,37 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         title = meta.get("title", "") if isinstance(meta, dict) else ""
-        print(f"Screenshot saved: {out_path} ({size_bytes} bytes, route={route}, title={title!r})")
+        print(
+            f"Screenshot saved: {out_path} ({size_bytes} bytes, route={route}, http={status}, title={title!r})"
+        )
     return 0
 
 
-def _check_local_url_status(url: str) -> tuple[int, str | None]:
-    req = Request(url, method="HEAD")
+def _fetch_local_url_for_check(url: str) -> tuple[int, str, str | None, str | None]:
+    """Fetch a local URL following redirects; returns (status, final_url, content_type, body_or_err)."""
     try:
-        with urlopen(req, timeout=5) as resp:
-            return int(resp.status), None
+        with urlopen(Request(url, method="GET"), timeout=5) as resp:
+            ctype = resp.headers.get("Content-Type", "")
+            body = resp.read().decode("utf-8", errors="replace") if "html" in ctype.lower() else ""
+            return int(resp.status), resp.geturl(), ctype, body
+    except HTTPError as exc:
+        return int(exc.code or 0), exc.geturl(), None, str(exc)
     except Exception as exc:
-        # Some handlers reject HEAD; fall back to GET
-        try:
-            with urlopen(Request(url, method="GET"), timeout=5) as resp:
-                return int(resp.status), None
-        except Exception as exc2:
-            code = getattr(exc2, "code", getattr(exc, "code", 0))
-            return int(code or 0), str(exc2)
+        return 0, url, None, str(exc)
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    if args.static_only and args.skip_static:
+        raise RuntimeError("--static-only and --skip-static are mutually exclusive")
+
     repo_root = find_repo_root(args.root)
     site_dir = ensure_site_built(repo_root, force_render=args.render)
+    source_cfg = parse_quarto_config(repo_root)
+    same_origin_hosts = same_origin_hosts_from_site_url(source_cfg.get("site_url"))
 
     static_result: dict[str, Any] | None = None
     if not args.skip_static:
-        static_result = run_static_site_audit(site_dir)
+        static_result = run_static_site_audit(site_dir, repo_root=repo_root)
 
     live_result: dict[str, Any] | None = None
     if not args.static_only:
@@ -660,77 +1490,114 @@ def cmd_check(args: argparse.Namespace) -> int:
         routes = [r if r.startswith("/") else f"/{r}" for r in routes]
 
         route_reports: list[dict[str, Any]] = []
-        unique_internal_links: dict[str, set[str]] = {}
+        unique_internal_links: dict[tuple[str, str], set[str]] = {}
+        live_ids_by_url: dict[str, set[str]] = {}
         total_console_errors = 0
         total_broken_images = 0
         total_server_404s = 0
+        total_nav_errors = 0
 
         with SiteHTTPServer(site_dir, inject_error_shim=True, quiet=True) as srv:
-            first_url = f"{srv.base_url}{routes[0]}"
-            with OrcaHeadlessTab(first_url) as tab:
-                for idx, route in enumerate(routes):
-                    srv.reset_not_founds()
+            with OrcaHeadlessTab(srv.base_url) as tab:
+                for route in routes:
+                    # Isolate per-route state BEFORE navigating
+                    tab.clear_native_diagnostics()
+                    srv.begin_route()
                     target_url = f"{srv.base_url}{route}"
-                    if idx > 0:
-                        tab.goto(target_url)
+                    tab.goto(target_url)
                     tab.wait_ready(wait_ms=args.wait_ms)
 
                     page_state = tab.eval_json(
                         """JSON.stringify({
+                            url: location.href || "",
+                            baseURI: document.baseURI || "",
                             title: document.title || "",
                             h1: (document.querySelector("h1") && document.querySelector("h1").textContent || "").trim(),
                             bodyChars: document.body ? document.body.innerText.trim().length : 0,
-                            errors: window.__sisengVerifyErrors || [],
+                            collectorInstalled: window.__sisengVerifyInstalled === true,
+                            errors: Array.isArray(window.__sisengVerifyErrors) ? window.__sisengVerifyErrors : null,
+                            domIds: Array.from(document.querySelectorAll("[id], a[name]"))
+                                .flatMap((el) => [el.id || "", el.getAttribute("name") || ""])
+                                .filter(Boolean),
                             brokenImages: Array.from(document.images)
                                 .filter((img) => img.complete && img.naturalWidth === 0)
                                 .map((img) => img.getAttribute("src") || img.src),
-                            internalLinks: Array.from(document.querySelectorAll("a[href]"))
-                                .map((a) => a.getAttribute("href") || "")
-                                .filter((h) => h && !h.startsWith("#") && !h.startsWith("mailto:") && !h.startsWith("tel:") && !h.startsWith("javascript:"))
+                            resolvedLinks: Array.from(document.querySelectorAll("a[href]"))
+                                .map((a) => ({raw: a.getAttribute("href") || "", resolved: a.href || ""}))
+                                .filter((item) => item.raw && !item.raw.startsWith("mailto:") && !item.raw.startsWith("tel:") && !item.raw.startsWith("javascript:"))
                         })"""
                     )
                     if not isinstance(page_state, dict):
                         raise RuntimeError(f"Unexpected eval response on {route}: {page_state}")
 
-                    # Also collect Orca agent-browser native errors/console if populated
-                    orca_errs = tab.exec_cmd("errors").get("errors") or []
-                    orca_console = [
-                        m
-                        for m in (tab.exec_cmd("console").get("messages") or [])
-                        if isinstance(m, dict) and str(m.get("type", "")).lower() == "error"
-                    ]
+                    loaded_parsed = urlparse(str(page_state.get("url") or ""))
+                    if loaded_parsed.scheme in ("http", "https") and loaded_parsed.netloc == f"{srv.host}:{srv.port}":
+                        loaded_canonical = f"{srv.base_url}{loaded_parsed.path or '/'}"
+                        dom_id_set = set(page_state.get("domIds") or [])
+                        live_ids_by_url.setdefault(loaded_canonical, set()).update(dom_id_set)
+                        if loaded_canonical.endswith("/"):
+                            live_ids_by_url.setdefault(loaded_canonical + "index.html", set()).update(dom_id_set)
+                        elif loaded_canonical.endswith("/index.html"):
+                            live_ids_by_url.setdefault(loaded_canonical[: -len("index.html")], set()).update(dom_id_set)
 
-                    combined_errors: list[dict[str, Any]] = list(page_state.get("errors") or [])
-                    for item in orca_errs:
-                        combined_errors.append({"kind": "orca.error", "message": str(item)})
-                    for item in orca_console:
-                        combined_errors.append({"kind": "orca.console.error", "message": str(item)})
+                    http_status, _final_path, nav_errors = _validate_loaded_route(
+                        srv, route, str(page_state.get("url") or "")
+                    )
+
+                    shim_errors: list[dict[str, Any]] = []
+                    if not page_state.get("collectorInstalled") or page_state.get("errors") is None:
+                        shim_errors.append(
+                            {
+                                "kind": "instrumentation",
+                                "message": "Error collector instrumentation did not execute on this document",
+                            }
+                        )
+                    else:
+                        shim_errors.extend(page_state.get("errors") or [])
+
+                    native_errors = tab.exec_cmd("errors").get("errors") or []
+                    native_console = tab.exec_cmd("console").get("messages") or []
+                    combined_errors = merge_and_deduplicate_errors(
+                        shim_errors, native_errors, native_console
+                    )
 
                     broken_imgs = list(page_state.get("brokenImages") or [])
                     server_404s = srv.get_not_founds()
 
-                    for raw_href in page_state.get("internalLinks") or []:
-                        resolved = urljoin(target_url, raw_href)
-                        parsed = urlparse(resolved)
-                        if parsed.scheme in ("http", "https") and parsed.netloc == f"{srv.host}:{srv.port}":
-                            clean_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-                            unique_internal_links.setdefault(clean_url, set()).add(route)
+                    for item in page_state.get("resolvedLinks") or []:
+                        resolved_href = str(item.get("resolved") or "")
+                        parsed = urlparse(resolved_href)
+                        host_port = parsed.netloc
+                        host_only = (parsed.hostname or "").lower()
+                        if parsed.scheme in ("http", "https") and (
+                            host_port == f"{srv.host}:{srv.port}" or host_only in same_origin_hosts
+                        ):
+                            path_part = parsed.path or "/"
+                            frag = unquote(parsed.fragment)
+                            local_url = f"{srv.base_url}{path_part}"
+                            unique_internal_links.setdefault((local_url, frag), set()).add(route)
 
                     total_console_errors += len(combined_errors)
                     total_broken_images += len(broken_imgs)
                     total_server_404s += len(server_404s)
+                    total_nav_errors += len(nav_errors)
 
                     route_reports.append(
                         {
                             "route": route,
+                            "http_status": http_status,
+                            "url": page_state.get("url", ""),
                             "title": page_state.get("title", ""),
                             "h1": page_state.get("h1", ""),
                             "body_chars": page_state.get("bodyChars", 0),
+                            "nav_errors": nav_errors,
                             "console_errors": combined_errors,
                             "broken_images": broken_imgs,
                             "server_404s": server_404s,
                             "ok": (
-                                bool(page_state.get("title"))
+                                http_status == 200
+                                and not nav_errors
+                                and bool(page_state.get("title"))
                                 and int(page_state.get("bodyChars", 0)) > 20
                                 and not combined_errors
                                 and not broken_imgs
@@ -739,22 +1606,52 @@ def cmd_check(args: argparse.Namespace) -> int:
                         }
                     )
 
-            # Verify every unique internal DOM link against the local HTTP server
+            # Verify every unique internal DOM link (status + HTML fragment target) against local HTTP
             broken_live_links: list[dict[str, Any]] = []
-            for link_url, source_routes in sorted(unique_internal_links.items()):
-                status, err = _check_local_url_status(link_url)
-                if status != 200:
+            url_cache: dict[str, tuple[int, str, str | None, set[str] | None, str | None]] = {}
+            for (link_url, frag), source_routes in sorted(unique_internal_links.items()):
+                if link_url not in url_cache:
+                    st, final_u, ctype, body_or_err = _fetch_local_url_for_check(link_url)
+                    ids: set[str] | None = None
+                    if st == 200 and ctype and "html" in ctype.lower():
+                        p = _StaticLinkParser()
+                        p.feed(body_or_err or "")
+                        ids = p.ids
+                    url_cache[link_url] = (st, final_u, ctype, ids, None if st == 200 else body_or_err)
+
+                st, final_u, ctype, ids, err = url_cache[link_url]
+                combined_ids = set(ids) if ids is not None else None
+                if combined_ids is not None:
+                    combined_ids.update(live_ids_by_url.get(link_url, set()))
+                    final_parsed = urlparse(final_u)
+                    final_canonical = f"{final_parsed.scheme}://{final_parsed.netloc}{final_parsed.path or '/'}"
+                    combined_ids.update(live_ids_by_url.get(final_canonical, set()))
+                path_display = urlparse(link_url).path + (f"#{frag}" if frag else "")
+                if st != 200:
                     broken_live_links.append(
                         {
-                            "path": urlparse(link_url).path,
-                            "status": status,
+                            "path": path_display,
+                            "status": st,
+                            "reason": "http error",
                             "error": err,
+                            "found_on": sorted(source_routes),
+                        }
+                    )
+                elif frag and frag.lower() != "top" and combined_ids is not None and frag not in combined_ids:
+                    broken_live_links.append(
+                        {
+                            "path": path_display,
+                            "status": st,
+                            "reason": f"missing fragment #{frag}",
+                            "error": None,
                             "found_on": sorted(source_routes),
                         }
                     )
 
         live_ok = (
-            all(r["ok"] for r in route_reports)
+            len(route_reports) > 0
+            and all(r["ok"] for r in route_reports)
+            and total_nav_errors == 0
             and total_console_errors == 0
             and total_broken_images == 0
             and total_server_404s == 0
@@ -762,6 +1659,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         )
         live_result = {
             "routes_checked": len(route_reports),
+            "nav_error_count": total_nav_errors,
             "console_error_count": total_console_errors,
             "broken_image_count": total_broken_images,
             "server_404_count": total_server_404s,
@@ -770,6 +1668,9 @@ def cmd_check(args: argparse.Namespace) -> int:
             "routes": route_reports,
             "ok": live_ok,
         }
+
+    if static_result is None and live_result is None:
+        raise RuntimeError("No audit phase executed; refusing to report success.")
 
     overall_ok = (static_result["ok"] if static_result is not None else True) and (
         live_result["ok"] if live_result is not None else True
@@ -789,17 +1690,41 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(
                 f"[{s_tag}] Static site audit: {static_result['html_files_checked']} HTML files, "
                 f"{static_result['internal_refs_checked']} internal refs checked, "
+                f"{static_result['fragments_checked']} HTML fragments checked, "
                 f"{len(static_result['broken_internal_refs'])} broken refs, "
-                f"{len(static_result['missing_required_files'])} missing required files"
+                f"{len(static_result['broken_fragments'])} broken fragments, "
+                f"{len(static_result['missing_required_files'])} missing required files, "
+                f"{len(static_result['missing_theme_files'])} missing themes"
             )
+            for item in static_result["contaminated_paths"]:
+                print(
+                    f"  CONTAMINATED _site/{item}: remove _site and re-render with "
+                    "'quarto render' or 'UV_PROJECT_ENVIRONMENT=/tmp/sisengai-venv uv run quarto render'"
+                )
+            for item in static_result["missing_theme_files"]:
+                print(f"  MISSING THEME: {item}")
+            for item in static_result["missing_include_files"]:
+                print(f"  MISSING INCLUDE: {item}")
             for item in static_result["missing_required_files"]:
-                print(f"  MISSING: {item}")
+                print(f"  MISSING REQUIRED: {item}")
+            for page in static_result["empty_pages"]:
+                print(f"  EMPTY PAGE: {page}")
+            for page in static_result["missing_titles"]:
+                print(f"  MISSING TITLE: {page}")
             for ref in static_result["broken_internal_refs"][:20]:
-                print(f"  BROKEN REF: {ref['page']} <{ref['tag']} {ref['attr']}={ref['href']!r}> ({ref['reason']})")
+                print(
+                    f"  BROKEN REF: {ref['page']} <{ref['tag']} {ref['attr']}={ref['href']!r}> ({ref['reason']})"
+                )
+            for frag in static_result["broken_fragments"][:20]:
+                print(
+                    f"  BROKEN FRAGMENT: {frag['page']} href={frag['href']!r} "
+                    f"(missing #{frag['fragment']} in {frag['target']})"
+                )
         if live_result is not None:
             l_tag = "PASS" if live_result["ok"] else "FAIL"
             print(
                 f"[{l_tag}] Live Orca headless check: {live_result['routes_checked']} routes, "
+                f"{live_result['nav_error_count']} nav errors, "
                 f"{live_result['console_error_count']} console/runtime errors, "
                 f"{live_result['broken_image_count']} broken images, "
                 f"{live_result['server_404_count']} server 404s, "
@@ -809,9 +1734,12 @@ def cmd_check(args: argparse.Namespace) -> int:
             for r in live_result["routes"]:
                 r_tag = "OK" if r["ok"] else "FAIL"
                 print(
-                    f"  [{r_tag}] {r['route']} — title={r['title']!r} "
-                    f"errors={len(r['console_errors'])} broken_imgs={len(r['broken_images'])} 404s={len(r['server_404s'])}"
+                    f"  [{r_tag}] {r['route']} (HTTP {r['http_status']}) — title={r['title']!r} "
+                    f"nav_errs={len(r['nav_errors'])} errors={len(r['console_errors'])} "
+                    f"broken_imgs={len(r['broken_images'])} 404s={len(r['server_404s'])}"
                 )
+                for ne in r["nav_errors"]:
+                    print(f"    NAV ERROR: {ne}")
                 for err in r["console_errors"]:
                     print(f"    ERROR: {err}")
                 for img in r["broken_images"]:
@@ -819,26 +1747,41 @@ def cmd_check(args: argparse.Namespace) -> int:
                 for nf in r["server_404s"]:
                     print(f"    SERVER 404: {nf}")
             for bl in live_result["broken_internal_links"]:
-                print(f"  BROKEN LINK: {bl['path']} (HTTP {bl['status']}) from {', '.join(bl['found_on'])}")
+                print(
+                    f"  BROKEN LINK: {bl['path']} (HTTP {bl['status']}, {bl['reason']}) "
+                    f"from {', '.join(bl['found_on'])}"
+                )
         print(f"Overall: {'OK' if overall_ok else 'FAILED'}")
 
     return 0 if overall_ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
+    # Support --root both before AND after the subcommand cleanly.
+    sub_root_parent = argparse.ArgumentParser(add_help=False)
+    sub_root_parent.add_argument(
+        "--root",
+        default=argparse.SUPPRESS,
+        help="Path to repository root (auto-detected via _quarto.yml).",
+    )
+
     parser = argparse.ArgumentParser(
         prog="verify_sisengai.py",
         description="Deterministic verification CLI for the SisengAI Quarto website.",
     )
-    parser.add_argument("--root", help="Path to repository root (auto-detected via _quarto.yml).")
+    parser.add_argument(
+        "--root",
+        default=None,
+        help="Path to repository root (auto-detected via _quarto.yml).",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Check prerequisites and rendered site health.")
+    p_doc = sub.add_parser("doctor", parents=[sub_root_parent], help="Check prerequisites and rendered site health.")
     p_doc.add_argument("--static-only", action="store_true", help="Skip Orca runtime check (for CI).")
     p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_prev = sub.add_parser("preview", help="Serve the rendered _site locally on localhost.")
+    p_prev = sub.add_parser("preview", parents=[sub_root_parent], help="Serve the rendered _site locally on localhost.")
     p_prev.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     p_prev.add_argument("--port", type=int, default=0, help="Port to bind (default: 0 for ephemeral).")
     p_prev.add_argument("--render", action="store_true", help="Run 'quarto render' before serving.")
@@ -846,34 +1789,55 @@ def build_parser() -> argparse.ArgumentParser:
     p_prev.add_argument("--json", action="store_true", help="Emit startup readiness JSON.")
     p_prev.set_defaults(func=cmd_preview)
 
-    p_shot = sub.add_parser("screenshot", help="Capture a PNG screenshot via Orca headless browser.")
+    p_shot = sub.add_parser("screenshot", parents=[sub_root_parent], help="Capture a PNG screenshot via Orca headless browser.")
     p_shot.add_argument("--route", default="/", help="Route path to capture (default: /).")
     p_shot.add_argument("--out", required=True, help="Output PNG file path (keep outside git repo).")
     p_shot.add_argument("--render", action="store_true", help="Run 'quarto render' before capturing.")
-    p_shot.add_argument("--wait-ms", type=int, default=1200, help="Settle wait after load in ms.")
+    p_shot.add_argument(
+        "--wait-ms",
+        type=int,
+        default=1200,
+        help="Post-load settle/observation window in ms after document.readyState==='complete' (default: 1200).",
+    )
     p_shot.add_argument("--theme", choices=("light", "dark"), help="Optional Quarto color scheme toggle.")
     p_shot.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     p_shot.set_defaults(func=cmd_screenshot)
 
-    p_chk = sub.add_parser("check", help="Run console error and internal link checks.")
+    p_chk = sub.add_parser("check", parents=[sub_root_parent], help="Run console error and internal link checks.")
     p_chk.add_argument("--routes", nargs="+", help="Specific route paths to check in headless browser.")
     p_chk.add_argument("--render", action="store_true", help="Run 'quarto render' before checking.")
-    p_chk.add_argument("--static-only", action="store_true", help="Run static link/asset audit only (for CI).")
-    p_chk.add_argument("--skip-static", action="store_true", help="Skip static _site audit; run live browser only.")
-    p_chk.add_argument("--wait-ms", type=int, default=900, help="Settle wait per route in ms.")
+    mode_group = p_chk.add_mutually_exclusive_group()
+    mode_group.add_argument("--static-only", action="store_true", help="Run static link/asset/theme audit only (for CI).")
+    mode_group.add_argument("--skip-static", action="store_true", help="Skip static _site audit; run live browser only.")
+    p_chk.add_argument(
+        "--wait-ms",
+        type=int,
+        default=900,
+        help="Per-route runtime observation window in ms after document.readyState==='complete' (default: 900).",
+    )
     p_chk.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     p_chk.set_defaults(func=cmd_check)
 
     return parser
 
 
+def _install_signal_handlers() -> None:
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        raise TerminationSignal("Received SIGTERM")
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _install_signal_handlers()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
     except KeyboardInterrupt:
         return 130
+    except TerminationSignal:
+        return 143
     except Exception as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}, indent=2))

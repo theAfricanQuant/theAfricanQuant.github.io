@@ -5,7 +5,7 @@ The Contact page lets visitors send a private email note directly to SisengAI th
 ## Sub-features
 
 - `contact-form-fields` renders `#email-contact-form` with required `#contact-name` (`minlength=2`), `#contact-email` (`type="email"`), `#contact-subject` (`minlength=3`), `#contact-message` (`minlength=10`), and `#contact-submit`.
-- `contact-honeypot` preserves the hidden `#contact-company` (`name="company"`, `aria-hidden="true"`, `tabindex="-1"`) spam-trap field included in the JSON payload.
+- `contact-honeypot` preserves the visually hidden `<p class="contact-honeypot" aria-hidden="true">` wrapper and its `#contact-company` (`name="company"`, `tabindex="-1"`) spam-trap input included in the JSON payload.
 - `contact-status-region` provides an accessible live status element (`#contact-form-status`, `role="status"`, `aria-live="polite"`) for sending, success, and error feedback.
 - `contact-validation` prevents submission via native `form.reportValidity()` when required fields are blank or malformed.
 
@@ -13,7 +13,7 @@ The Contact page lets visitors send a private email note directly to SisengAI th
 
 - Click `Book a call` in the top navbar from any page to open `/contact.html`.
 - Click `Contact us` on any tier card on `/services.html` or `Suggest a freebie` on `/freebies.html`.
-- Click any `Book a 20-minute Google Meet call` button on `/`, `/services.html`, or `/free-job-studio.html` to open `https://calendar.app.google/d7Ttfbm1Masri4vB8`.
+- Click a Google Meet booking button (`Book a 20-minute Google Meet call` on `/` and `/services.html`, or `Book a Google Meet call` on `/` closing CTA, `/services.html`, and `/free-job-studio.html`) to open `https://calendar.app.google/d7Ttfbm1Masri4vB8`.
 
 ## Driving it with verify-sisengai
 

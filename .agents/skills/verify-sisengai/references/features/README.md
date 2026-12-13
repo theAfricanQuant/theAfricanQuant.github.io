@@ -4,7 +4,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 ## Baseline preconditions
 
-- Render the current branch locally with `quarto render` so `_site/` reflects working-tree changes.
+- Render the current branch locally with `quarto render` (or `UV_PROJECT_ENVIRONMENT=/tmp/sisengai-venv uv run quarto render`) so `_site/` reflects working-tree changes without creating a repo-local `.venv` that Quarto copies into `_site/.venv`.
 - Run `python3 .agents/skills/verify-sisengai/scripts/verify_sisengai.py doctor` and require exit code `0` (Quarto, Python 3, loopback HTTP, `_site/` completeness, and reachable Orca runtime).
 - Serve `_site/` over loopback HTTP (`127.0.0.1` ephemeral port via `verify_sisengai.py`); never verify rendered HTML via `file://` URLs.
 - Keep verification evidence (PNG screenshots, JSON outputs) in `/tmp/` outside the repository.
