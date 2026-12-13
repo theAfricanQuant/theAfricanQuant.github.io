@@ -186,13 +186,13 @@ def _validate_email_address(value: str, field_name: str = "email", *, allow_disp
 
 
 def _contact_email_config() -> dict:
-    """Read contact-email settings from environment variables at call time."""
+    """Read contact-email settings from environment variables at call time.
+
+    The SMTP port is deliberately NOT parsed here: Resend-only deploys may
+    carry a stale/unused SISENGAI_CONTACT_SMTP_PORT, and that must not fail.
+    The port is parsed by _smtp_port_from_env() only on the SMTP path.
+    """
     smtp_host = (os.environ.get("SISENGAI_CONTACT_SMTP_HOST") or "smtp.gmail.com").strip()
-    raw_port = (os.environ.get("SISENGAI_CONTACT_SMTP_PORT") or "587").strip()
-    try:
-        smtp_port = int(raw_port)
-    except ValueError as exc:
-        raise RuntimeError("Invalid SISENGAI_CONTACT_SMTP_PORT") from exc
     smtp_username = (os.environ.get("SISENGAI_CONTACT_SMTP_USERNAME") or "").strip()
     smtp_password = os.environ.get("SISENGAI_CONTACT_SMTP_PASSWORD") or ""
     contact_from = (os.environ.get("SISENGAI_CONTACT_FROM") or "").strip()
@@ -200,13 +200,27 @@ def _contact_email_config() -> dict:
     resend_api_key = (os.environ.get("RESEND_API_KEY") or "").strip()
     return {
         "smtp_host": smtp_host,
-        "smtp_port": smtp_port,
         "smtp_username": smtp_username,
         "smtp_password": smtp_password,
         "contact_from": contact_from or smtp_username,
         "contact_to": contact_to or smtp_username,
         "resend_api_key": resend_api_key,
     }
+
+
+def _smtp_port_from_env() -> int:
+    """Parse SISENGAI_CONTACT_SMTP_PORT — called only when SMTP is the selected path.
+
+    Unset, empty, or whitespace-only values fall back to the default 587;
+    an explicitly non-numeric value is a configuration error.
+    """
+    raw = (os.environ.get("SISENGAI_CONTACT_SMTP_PORT") or "").strip()
+    if not raw:
+        return 587
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise RuntimeError("Invalid SISENGAI_CONTACT_SMTP_PORT") from exc
 
 
 def _send_via_resend(
@@ -345,7 +359,7 @@ def send_contact_email(name: str, email: str, subject: str, message: str) -> Non
 
     _send_via_smtp(
         smtp_host=cfg["smtp_host"],
-        smtp_port=cfg["smtp_port"],
+        smtp_port=_smtp_port_from_env(),
         smtp_username=cfg["smtp_username"],
         smtp_password=cfg["smtp_password"],
         from_header=from_header,

@@ -476,6 +476,45 @@ class ContactEmailTests(unittest.TestCase):
         self.assertEqual(payload["reply_to"].count('"'), 2)
         self.assertTrue(payload["reply_to"].endswith("<mallory@example.com>"))
 
+    @patch("app.smtplib.SMTP")
+    @patch("app.requests.post")
+    def test_resend_path_ignores_stale_smtp_port_env(
+        self, mock_post: MagicMock, mock_smtp_cls: MagicMock
+    ) -> None:
+        """Resend-only deploys must not fail on an unused/stale SMTP port value."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_post.return_value = mock_resp
+        for bad_port in ("not-a-port", "   ", ""):
+            with self.subTest(port=bad_port):
+                env = dict(BASE_RESEND_ENV, SISENGAI_CONTACT_SMTP_PORT=bad_port)
+                with patch.dict(os.environ, env, clear=True):
+                    chatbot_app.send_contact_email(
+                        "Alice", "alice@example.com", "Hello", "Message body here."
+                    )
+        mock_smtp_cls.assert_not_called()
+        self.assertEqual(mock_post.call_count, 3)
+
+    @patch("app.smtplib.SMTP")
+    @patch("app.requests.post")
+    def test_smtp_path_defaults_to_587_on_empty_or_whitespace_port(
+        self, mock_post: MagicMock, mock_smtp_cls: MagicMock
+    ) -> None:
+        """Unset/empty/whitespace SMTP port falls back to 587 when SMTP is selected."""
+        self._mock_smtp_context(mock_smtp_cls)
+        for port_value in ("", "   "):
+            with self.subTest(port=port_value):
+                env = dict(BASE_SMTP_ENV, SISENGAI_CONTACT_SMTP_PORT=port_value)
+                with patch.dict(os.environ, env, clear=True):
+                    chatbot_app.send_contact_email(
+                        "Alice", "alice@example.com", "Hello", "Message body here."
+                    )
+        self.assertEqual(mock_smtp_cls.call_count, 2)
+        for call in mock_smtp_cls.call_args_list:
+            self.assertEqual(call.args[0], "smtp.gmail.com")
+            self.assertEqual(call.args[1], 587)
+        mock_post.assert_not_called()
+
     def test_module_import_survives_empty_or_invalid_smtp_port_env(self) -> None:
         """Importing chatbot/app.py must not crash when SMTP port env is empty/non-numeric
         (e.g. a Resend-only deploy that clears the SMTP vars)."""
