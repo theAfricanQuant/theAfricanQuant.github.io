@@ -1,41 +1,60 @@
 ---
-title: "Free Website Chatbot"
+pagetitle: "Free Website Chatbot"
+description: "Paste a public website URL and chat with a source-grounded assistant reading that site's own pages."
+title-block-style: none
 toc: false
 ---
 
-::: {.website-brief-hero}
-<span class="eyebrow-line">Free tool · public pages only</span>
-
-# See your website through a fresh pair of eyes.
-
-<p class="hero-subtitle">Drop in a public website address. The chatbot reads your site's public pages, then answers your questions from the site's own content — no sign-up, nothing to install.</p>
-
-<div class="brief-boundary"><span>Reads the whole site</span><span>•</span><span>No login areas</span><span>•</span><span>Session clears after 24 hours</span></div>
-:::
-
-::: {.website-brief-shell}
-<form id="website-brief-form" class="website-brief-form" novalidate>
-<label for="website-url">Website address</label>
-<div class="website-brief-input-row">
-<input id="website-url" name="url" type="text" inputmode="url" autocomplete="url" placeholder="yourwebsite.com or https://yourwebsite.com" required>
-<button type="submit" class="btn btn-primary">Connect to website <span aria-hidden="true">→</span></button>
-</div>
-<p class="form-hint">Try a homepage or service page you own or are permitted to review.</p>
-<div id="website-brief-wait" class="brief-wait" hidden><span class="brief-hourglass" aria-hidden="true"><svg viewBox="0 0 24 32" role="presentation" focusable="false"><path class="hg-frame" d="M4 3h16v3l-7 9.2v1.6L20 26v3H4v-3l7-9.2v-1.6L4 6z"/><polygon class="hg-sand hg-sand-top" points="5,6.4 19,6.4 12,15"/><polygon class="hg-sand hg-sand-bot" points="5,25.6 19,25.6 12,17"/><rect class="hg-stream" x="11.5" y="15" width="1" height="2"/></svg></span><span class="brief-wait-copy"><strong id="website-brief-stage">Looking up the address…</strong><span id="website-brief-elapsed" class="brief-wait-note">usually 30–60 seconds</span></span><span class="brief-wait-bar" aria-hidden="true"></span></div>
-<p id="website-brief-status" class="brief-status" role="status" aria-live="polite"></p>
-</form>
-
-<section id="website-brief-chat" class="website-brief-chat" hidden>
-  <div class="brief-chat-heading"><div><span class="section-label">Website chatbot</span><h2>Ask about this website</h2><p>Answers are grounded in the pages it read on your site.</p></div><button type="button" id="brief-reset" class="btn btn-outline-primary brief-reset" title="Clear this conversation and start over">Reset</button></div>
-  <div id="brief-messages" class="brief-messages" aria-live="polite"></div>
-  <form id="website-brief-chat-form" class="brief-chat-form">
-    <label class="visually-hidden" for="brief-question">Your question</label>
-    <input id="brief-question" maxlength="900" placeholder="Ask anything about this site…" required>
-    <button class="btn btn-outline-primary" type="submit">Ask</button>
-  </form>
+```{=html}
+<section class="website-brief-hero">
+  <h1>Chat with any public website.</h1>
+  <p class="hero-subtitle">Drop in a public website address. The chatbot reads the site's public pages and answers your questions from that content alone, with no sign-up and nothing to install.</p>
+  <div class="brief-boundary"><span>Reads public pages</span><span>·</span><span>No login areas</span><span>·</span><span>Session clears after 24 hours</span></div>
 </section>
 
-:::
+<div class="website-brief-shell">
+  <form id="website-brief-form" class="website-brief-form" novalidate>
+    <label for="website-url">Website address</label>
+    <div class="website-brief-input-row">
+      <input id="website-url" name="url" type="text" inputmode="url" autocomplete="url" placeholder="yourwebsite.com" required>
+      <button type="submit" class="btn btn-primary">Connect to website <span aria-hidden="true">→</span></button>
+    </div>
+    <p class="form-hint">Try a homepage or service page you own or are permitted to review.</p>
+    <div id="website-brief-wait" class="brief-wait" hidden>
+      <span class="brief-hourglass" aria-hidden="true">
+        <svg viewBox="0 0 24 32" role="presentation" focusable="false">
+          <path class="hg-frame" d="M4 3h16v3l-7 9.2v1.6L20 26v3H4v-3l7-9.2v-1.6L4 6z"/>
+          <polygon class="hg-sand hg-sand-top" points="5,6.4 19,6.4 12,15"/>
+          <polygon class="hg-sand hg-sand-bot" points="5,25.6 19,25.6 12,17"/>
+          <rect class="hg-stream" x="11.5" y="15" width="1" height="2"/>
+        </svg>
+      </span>
+      <span class="brief-wait-copy">
+        <strong id="website-brief-stage">Looking up the address…</strong>
+        <span id="website-brief-elapsed" class="brief-wait-note">usually 30 to 60 seconds</span>
+      </span>
+      <span class="brief-wait-bar" aria-hidden="true"></span>
+    </div>
+    <p id="website-brief-status" class="brief-status" role="status" aria-live="polite"></p>
+  </form>
+
+  <section id="website-brief-chat" class="website-brief-chat" hidden>
+    <div class="brief-chat-heading">
+      <div>
+        <h2>Ask about this website</h2>
+        <p>Answers are grounded in the pages read from this site.</p>
+      </div>
+      <button type="button" id="brief-reset" class="btn btn-outline-primary brief-reset" title="Clear this conversation and start over">Reset</button>
+    </div>
+    <div id="brief-connected-banner" class="brief-connected-banner" role="status" hidden></div>
+    <div id="brief-messages" class="brief-messages" aria-live="polite"></div>
+    <form id="website-brief-chat-form" class="brief-chat-form">
+      <label class="visually-hidden" for="brief-question">Your question</label>
+      <input id="brief-question" maxlength="900" placeholder="Ask anything about this site…" required>
+      <button class="btn btn-outline-primary" type="submit">Ask</button>
+    </form>
+  </section>
+</div>
 
 <script>
 (() => {
@@ -45,21 +64,22 @@ toc: false
   const urlInput = document.querySelector("#website-url");
   const status = document.querySelector("#website-brief-status");
   const chat = document.querySelector("#website-brief-chat");
-  // "sisengai.com" is as good an address as "https://www.sisengai.com" — the
-  // scheme is added here so the field browser validation can never block a
-  // visitor who leaves it off.
+  const connectedBanner = document.querySelector("#brief-connected-banner");
   const normaliseUrl = (value) => {
     const trimmed = value.trim();
     if (!trimmed) return "";
     return trimmed.indexOf("://") > 0 ? trimmed : "https://" + trimmed.replace(/^\/+/, "");
   };
   const messages = document.querySelector("#brief-messages");
-  // Same hourglass as the form panel, sized down for the pending chat bubble.
   const GLASS = '<svg viewBox="0 0 24 32" role="presentation" focusable="false">'
     + '<path class="hg-frame" d="M4 3h16v3l-7 9.2v1.6L20 26v3H4v-3l7-9.2v-1.6L4 6z"/>'
     + '<polygon class="hg-sand hg-sand-top" points="5,6.4 19,6.4 12,15"/>'
     + '<polygon class="hg-sand hg-sand-bot" points="5,25.6 19,25.6 12,17"/>'
     + '<rect class="hg-stream" x="11.5" y="15" width="1" height="2"/>'
+    + "</svg>";
+  const CHECK_ICON = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<circle cx="10" cy="10" r="8"></circle>'
+    + '<path d="M6.8 10.2l2.1 2.1 4.4-4.6"></path>'
     + "</svg>";
   const waitPanel = document.querySelector("#website-brief-wait");
   const stageText = document.querySelector("#website-brief-stage");
@@ -67,14 +87,13 @@ toc: false
   let sessionId = null;
   let analysing = false;
 
-  // What is actually happening, in the order it happens. No invented page
-  // counts — the crawler's progress is not streamed, so the copy stays honest.
+  // Honest stage descriptions in the order they happen.
   const STAGES = [
     [0, "Looking up the address…"],
     [3000, "Finding every public page it can reach…"],
     [11000, "Reading those pages…"],
     [28000, "Working out what the site offers…"],
-    [58000, "Still reading — bigger sites take a little longer…"],
+    [58000, "Still reading - bigger sites take a little longer…"],
   ];
   let waitTimer = null;
   const startWait = () => {
@@ -82,12 +101,15 @@ toc: false
     waitPanel.hidden = false;
     const started = Date.now();
     stageText.textContent = STAGES[0][1];
-    elapsedNote.textContent = "usually 30–60 seconds";
+    elapsedNote.textContent = "usually 30 to 60 seconds";
     clearInterval(waitTimer);
     waitTimer = setInterval(() => {
       const elapsed = Date.now() - started;
       for (let i = STAGES.length - 1; i >= 0; i--) {
-        if (elapsed >= STAGES[i][0]) { if (stageText.textContent !== STAGES[i][1]) stageText.textContent = STAGES[i][1]; break; }
+        if (elapsed >= STAGES[i][0]) {
+          if (stageText.textContent !== STAGES[i][1]) stageText.textContent = STAGES[i][1];
+          break;
+        }
       }
       if (elapsed >= 20000) elapsedNote.textContent = Math.round(elapsed / 1000) + "s elapsed · still reading your pages";
     }, 500);
@@ -114,7 +136,6 @@ toc: false
     const item = document.createElement("div");
     item.className = "brief-message " + role;
     if (role === "assistant" && text && /[#*`>\-]/.test(text)) {
-      // render light markdown -> HTML for assistant answers (bold, lists, code, links)
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       let html = esc(text);
       html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
@@ -132,47 +153,41 @@ toc: false
     messages.scrollTop = messages.scrollHeight;
     return item;
   };
-  const confetti = () => {
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const colors = ["#D4720A", "#F59E0B", "#FBBF24", "#EF4444", "#10B981", "#3B82F6", "#8B5CF6", "#EC4899"];
-    for (let i = 0; i < 90; i++) {
-      const c = document.createElement("div");
-      let x = Math.random() * 100, y = -22 - Math.random() * 30;
-      let vx = (Math.random() - 0.5) * 9, vy = Math.random() * 5 + 3, rot = Math.random() * 360;
-      c.style.cssText = "position:fixed;left:" + x + "vw;top:" + y + "px;width:" + (6 + Math.random() * 6) + "px;height:" + (8 + Math.random() * 8) + "px;background:" + colors[i % colors.length] + ";border-radius:2px;z-index:2147483001;pointer-events:none;opacity:.95";
-      document.body.appendChild(c);
-      (function step() {
-        x += vx; vx *= 0.985; y += vy; vy += 0.22; rot += 1.6;
-        c.style.left = x + "vw"; c.style.top = y + "px"; c.style.transform = "rotate(" + rot + "deg)";
-        if (y < window.innerHeight + 40 && x > -5 && x < 105) requestAnimationFrame(step); else c.remove();
-      })();
-    }
-  };
   const showChat = (data) => {
     sessionId = data.session_id;
     chat.hidden = false;
-    addMessage("assistant", "**✅ Connected to " + (data.title || data.source_url || "this website") + " — "
-      + (data.pages || 1) + " page" + ((data.pages || 1) === 1 ? "" : "s") + " indexed.** Ask me anything about the site!");
-    confetti();
+    const siteName = data.title || data.source_url || "this website";
+    const pageCount = data.pages || 1;
+    const pagesText = pageCount + " page" + (pageCount === 1 ? "" : "s");
+    if (connectedBanner) {
+      connectedBanner.innerHTML = CHECK_ICON;
+      const label = document.createElement("span");
+      label.textContent = "Connected to " + siteName + " · " + pagesText + " indexed. Ask anything below.";
+      connectedBanner.append(label);
+      connectedBanner.hidden = false;
+    }
+    addMessage("assistant", "I have read " + pagesText + " on " + siteName + ". Ask me anything about its offer, audience, or services.");
     document.querySelector("#brief-question").focus();
   };
   const resetChat = () => {
-    // Reset = a new session. If a site was connected, re-index it now so the next
-    // answer comes from the site as it stands, not from a stale reading.
     const url = urlInput.value.trim();
     sessionId = null;
     messages.innerHTML = "";
+    if (connectedBanner) {
+      connectedBanner.hidden = true;
+      connectedBanner.textContent = "";
+    }
     history.replaceState(null, "", window.location.pathname + window.location.search);
     if (url) { runAnalyse(url, true); } else { chat.hidden = true; setStatus(""); urlInput.focus(); }
   };
   document.querySelector("#brief-reset").addEventListener("click", resetChat);
 
   const runAnalyse = async (url, force) => {
-    if (analysing) return;                    // one read at a time: a second submit must not orphan the first
+    if (analysing) return;
     analysing = true;
     const button = form.querySelector("button");
     url = normaliseUrl(url || "");
-    if (url) { urlInput.value = url; }        // show the visitor the address actually used
+    if (url) { urlInput.value = url; }
     button.disabled = true;
     form.setAttribute("aria-busy", "true");
     setStatus("");
@@ -213,7 +228,6 @@ toc: false
     const message = input.value.trim();
     if (!message) return;
     if (!sessionId) {
-      // Session gone (expired or reset): index the site again before answering.
       const url = urlInput.value.trim();
       if (!url) { setStatus("Connect to a website first.", "error"); return; }
       await runAnalyse(url);
@@ -260,3 +274,4 @@ toc: false
   }
 })();
 </script>
+```

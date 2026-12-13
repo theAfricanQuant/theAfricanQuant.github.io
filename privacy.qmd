@@ -5,19 +5,19 @@ toc: false
 
 **Last updated: 10 October 2026**
 
-This policy covers sisengai.com and the services behind it: the free website brief, the chat that follows it, and the Job Seeker Studio. It also covers one personal app that is not a SisengAI service.
+This policy covers sisengai.com and the services behind it: the free website chatbot and the Job Seeker Studio. It also covers one personal app that is not a SisengAI service.
 
 ## What this site does
 
 Two things, and neither needs an account.
 
-**The website brief.** You give a website address. The service fetches the public pages of that site, reads them, and reports on the offer, the audience, the clarity, and one practical AI opportunity. You can then ask follow-up questions about those pages.
+**The free website chatbot.** You enter a public website address. The service fetches the public pages of that site, indexes them for your session, and answers your questions from those pages.
 
 **The Job Seeker Studio.** You upload a CV. The studio reads it, shows you what it found, and can generate tailored application files from it.
 
 ## What is stored, and for how long
 
-**The website brief and the chat that follows it**
+**The free website chatbot**
 
 - The website address you enter, the public pages fetched from it, and the questions you ask.
 - A research session is kept for **24 hours**, then deleted. A cached copy of a site's pages is kept for **5 minutes**.
@@ -48,7 +48,7 @@ The website uses **self-hosted GoatCounter** to count page views and show aggreg
 
 ## Where AI fits in
 
-Reading a website or a CV, and answering your questions, uses AI models. The text involved — the pages fetched for your brief, your questions, or your CV — is sent to a model service to produce the result. It is sent to do that job and nothing else.
+Reading a website or a CV, and answering your questions, uses AI models. The text involved - the pages fetched for your chat session, your questions, or your CV - is sent to a model service to produce the result. It is sent to do that job and nothing else.
 
 ## Your choices
 

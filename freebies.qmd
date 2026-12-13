@@ -1,65 +1,63 @@
 ---
-title: "Freebies"
+pagetitle: "Free Tools"
+description: "Free AI and market tools from SisengAI with no sign-up required."
+title-block-style: none
 toc: false
 ---
 
-::: {.content-section}
-<span class="section-label">Free tools</span>
+```{=html}
+<section class="hero-section services-page-hero freebies-hero">
+  <h1>Free tools you can use right now</h1>
+  <p class="hero-subtitle">No sign-up and no email gate. Open a tool, run it on your own work, and keep what you get.</p>
+</section>
+```
 
-## Practical freebies, built to be actually useful
-
-<p class="section-subtitle">No sign-up walls. Drop your link in, get something useful back. More free tools land here over time — each one solves one small problem properly.</p>
+::: {.content-section .freebies-catalog}
 
 <div class="service-grid">
 
 ::: {.service-card .service-card-featured}
-<p class="service-kicker">Live now</p>
 <h3>Free Website Chatbot</h3>
-<p class="service-outcome">Paste any public website address and chat with it — the chatbot reads the page and answers your questions from that site's own content.</p>
-<ul><li>One page analysed in under two minutes</li><li>Answers grounded only in the page you provide</li><li>Session stays with you for 24 hours</li></ul>
-<a href="free-website-brief.qmd" class="service-link">Try the website chatbot <span>→</span></a>
+<p class="service-outcome">Paste any public website address and chat with it. The chatbot reads the site's public pages and answers from that content alone.</p>
+<ul><li>Public pages indexed in under two minutes</li><li>Answers grounded only in the site you provide</li><li>Session stays open for 24 hours</li></ul>
+<a href="free-website-brief.qmd" class="service-link">Try the website chatbot <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.service-card}
-<p class="service-kicker">Live now</p>
 <h3>Job Seeker Studio</h3>
-<p class="service-outcome">Upload your CV, pick a remote role from the live list, and download a designed CV, a plain CV for application portals and an editable cover letter.</p>
-<ul><li>Private workspace, no sign-up</li><li>Live roles from Jobicy and FreeHire</li><li>PDF plus editable Word output</li></ul>
-<a href="free-job-studio.qmd" class="service-link">Open the studio <span>→</span></a>
+<p class="service-outcome">Upload your CV, pick a remote role from the live list, and download a designed CV, a plain CV for application portals, and an editable cover letter.</p>
+<ul><li>Private browser workspace, no sign-up</li><li>Live roles from Jobicy and FreeHire</li><li>PDF plus editable Word output</li></ul>
+<a href="free-job-studio.qmd" class="service-link">Open the studio <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.service-card}
-<p class="service-kicker">Live now</p>
 <h3>Quant Terminal</h3>
-<p class="service-outcome">Explore market charts, technical indicators, screeners and strategy backtests in a free browser-based demo.</p>
-<ul><li>No account or API key</li><li>Public market-data feeds may be delayed or rate-limited</li><li>Research tool only — no live trading or financial advice</li></ul>
-<a href="https://terminal.sisengai.com/quant/" class="service-link" target="_blank" rel="noopener">Open Quant Terminal <span>→</span></a>
+<p class="service-outcome">Explore market charts, technical indicators, screeners, and strategy backtests in a free browser-based workspace.</p>
+<ul><li>No account or API key</li><li>Public market-data feeds may be delayed or rate-limited</li><li>Research tool only, with no live trading or financial advice</li></ul>
+<a href="https://terminal.sisengai.com/quant/" class="service-link" target="_blank" rel="noopener">Open Quant Terminal <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.service-card}
-<p class="service-kicker">Live now</p>
 <h3>Amber Terminal</h3>
-<p class="service-outcome">Use ticker-and-function commands to explore market news, company data, rates, currencies, commodities and more.</p>
+<p class="service-outcome">Use ticker-and-function commands to explore market news, company data, rates, currencies, and commodities.</p>
 <ul><li>Four screens at a time</li><li>No account or API key</li><li>Public data may be delayed or rate-limited; not financial advice</li></ul>
-<a href="https://terminal.sisengai.com/amber/" class="service-link" target="_blank" rel="noopener">Open Amber Terminal <span>→</span></a>
+<a href="https://terminal.sisengai.com/amber/" class="service-link" target="_blank" rel="noopener">Open Amber Terminal <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.service-card}
-<p class="service-kicker">Coming soon</p>
 <h3>More free tools on the way</h3>
-<p class="service-outcome">A free resource library is in the works — templates, checklists, and small automations you can use without hiring anyone.</p>
+<p class="service-outcome">A small library of templates, checklists, and single-purpose automations you can use without hiring anyone.</p>
 <ul><li>Automation opportunity checklist</li><li>Prompt templates for common business tasks</li><li>Plain-language AI guides</li></ul>
-<span class="service-link">Watch this space <span>→</span></span>
+<span class="service-link">Watch this space <span aria-hidden="true">→</span></span>
 :::
 
 </div>
 :::
 
 ::: {.content-section-dark .cta-panel}
-<span class="section-label">Something specific in mind?</span>
 
-## Need a freebie that doesn't exist yet?
+## Need a free tool that does not exist yet?
 
-<p>If a small tool, template, or checklist would genuinely help you — say the word. If it fits, I'll build it as a free tool.</p>
-<p><a href="contact.qmd" class="btn btn-primary">Suggest a freebie <span aria-hidden="true">→</span></a></p>
+<p>If a small tool, template, or checklist would save you time, send me a note. If it fits, I will build it here.</p>
+<p><a href="contact.qmd" class="btn btn-primary">Suggest a tool <span aria-hidden="true">→</span></a></p>
 :::

@@ -1,13 +1,14 @@
 ---
-title: "About"
+pagetitle: "About"
+description: "About SisengAI, Ricky Macharm's independent AI engineering consultancy and technical writing site."
+title-block-style: none
+toc: false
 ---
 
-::: {.content-section}
-
-### About This Site
-
-SisengAI is the personal website of Ricky Macharm — a space to share knowledge and insights at the intersection of data science, machine learning, financial engineering, and natural language processing.
-
-The site is built with [Quarto](https://quarto.org), hosted on GitHub Pages, and deployed via GitHub Actions on every push to `main`.
-
-:::
+```{=html}
+<section class="content-section about-page">
+  <h1>About SisengAI</h1>
+  <p>SisengAI is Ricky Macharm's independent AI engineering consultancy. I build workflow automations, personal AI assistants, and grounded website chatbots for service businesses, and publish technical essays on Python, machine learning, and data engineering.</p>
+  <p>I have spent over 20 years in engineering and teach data science at WorldQuant University. This site is built with <a href="https://quarto.org" target="_blank" rel="noopener">Quarto</a>, hosted on GitHub Pages, and deployed via GitHub Actions on every push to <code>main</code>.</p>
+</section>
+```
