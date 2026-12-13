@@ -28,7 +28,7 @@ toc: false
 <p class="format-cadence">Single call</p>
 <p class="format-summary">Bring one AI decision - a tool, a workflow, or a direction - and get a straight answer from someone who builds these systems every day.</p>
 <ul><li>Walk through your real situation live</li><li>Weigh build options and trade-offs</li><li>Leave with a clear recommendation and next step</li></ul>
-<a href="contact.html" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.engagement-format}
@@ -36,7 +36,7 @@ toc: false
 <p class="format-cadence">Short series of sessions</p>
 <p class="format-summary">We work directly on your own workflows session by session, until your team uses the new tools comfortably on its own.</p>
 <ul><li>Pick the first workflow worth automating</li><li>Set it up together and test it on live work</li><li>Review results and refine what sticks</li></ul>
-<a href="contact.html" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
 ::: {.engagement-format}
@@ -44,7 +44,7 @@ toc: false
 <p class="format-cadence">Standing support</p>
 <p class="format-summary">Continued support while you build: regular reviews of your workflows, adjustments as your business changes, and direct answers when new questions come up.</p>
 <ul><li>Regular reviews of what is running</li><li>Updates as your tools and team evolve</li><li>Direct access to an engineer when you need it</li></ul>
-<a href="contact.html" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
+<a href="contact.html#email-contact-form" class="service-link">Send me a note <span aria-hidden="true">→</span></a>
 :::
 
 </div>

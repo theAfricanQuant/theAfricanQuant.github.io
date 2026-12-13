@@ -6,6 +6,7 @@ $zinc-50:  #fafafa;
 $zinc-200: #e4e4e7;
 $zinc-300: #d4d4d8;
 $zinc-400: #a1a1aa;
+$zinc-500: #71717a;
 $zinc-700: #3f3f46;
 $zinc-800: #27272a;
 $zinc-900: #18181b;
@@ -277,14 +278,14 @@ h2 {
 }
 
 .studio-hero {
-  padding: 3.5rem 0 3.75rem;
+  padding: 3.5rem 0 3.25rem;
   text-align: left;
 }
 
 .studio-hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.22fr) minmax(17rem, 0.78fr);
-  column-gap: 3.5rem;
+  grid-template-columns: minmax(0, 1.12fr) minmax(23rem, 0.88fr);
+  column-gap: 3rem;
   row-gap: 0;
   align-items: start;
 }
@@ -301,10 +302,13 @@ h2 {
   align-self: start;
 }
 
-.studio-hero .hero-portrait-card {
+.studio-hero .hero-tool-card {
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;
+  margin: 0;
+  width: 100%;
+  min-width: 0;
 }
 
 .studio-hero h1 {
@@ -333,54 +337,6 @@ h2 {
   font-size: 0.88rem;
   margin: 1.5rem 0 0;
   line-height: 1.55;
-}
-
-// Editorial founder portrait anchor (desktop hero right column)
-.hero-portrait-card {
-  margin: 0;
-  border: 1px solid $zinc-800;
-  border-radius: 1rem;
-  background: $zinc-900;
-  overflow: hidden;
-  box-shadow: $box-shadow;
-}
-
-.hero-portrait-stage {
-  background: linear-gradient(180deg, $zinc-900 0%, $zinc-800 100%);
-  padding: 1.25rem 1.25rem 0;
-  display: flex;
-  justify-content: center;
-  align-items: flex-end;
-  overflow: hidden;
-
-  img {
-    display: block;
-    width: 100%;
-    max-width: 24rem;
-    height: auto;
-    margin-top: -1.75rem;
-  }
-}
-
-.hero-portrait-caption {
-  padding: 1rem 1.25rem;
-  border-top: 1px solid $zinc-800;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-
-  strong {
-    font-family: $headings-font-family;
-    font-size: 1rem;
-    color: $zinc-50;
-  }
-
-  span {
-    font-size: 0.82rem;
-    color: $zinc-400;
-  }
 }
 
 // Workflow ribbon (fixed WCAG AA contrast: $zinc-50 headings on $zinc-900)
@@ -831,10 +787,13 @@ h2 {
 
   a {
     color: $amber-400;
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
   }
 }
 
 .email-contact-form {
+  scroll-margin-top: 5.5rem;
   padding: 2rem;
   background: $zinc-900;
   border: 1px solid $zinc-800;
@@ -857,13 +816,18 @@ h2 {
   textarea {
     display: block;
     width: 100%;
-    border: 1px solid $zinc-700;
+    border: 1px solid $zinc-500;
     border-radius: 0.6rem;
     background: $zinc-950;
     color: $zinc-50;
     padding: 0.78rem 0.9rem;
     font: inherit;
     line-height: 1.5;
+
+    &::placeholder {
+      color: $zinc-400;
+      opacity: 1;
+    }
 
     &:focus {
       outline: 3px solid rgba($amber-500, 0.22);
@@ -924,30 +888,30 @@ h2 {
   overflow: hidden !important;
 }
 
-// Free Website Chatbot & Free Tool Strip
+// Free Website Chatbot utility panel (anchored in desktop hero right column)
 .free-tool-strip {
-  margin-bottom: 3rem;
-  padding: 2.25rem;
-  display: grid;
-  grid-template-columns: 1.02fr 0.98fr;
-  gap: 2.75rem;
-  align-items: center;
+  padding: 1.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
   background: $zinc-900;
   border: 1px solid $zinc-700;
   border-radius: 1rem;
+  box-shadow: $box-shadow;
 }
 
 .free-tool-copy {
   h2 {
-    margin: 0 0 0.7rem;
-    font-size: clamp(1.75rem, 2.8vw, 2.45rem);
-    line-height: 1.1;
+    margin: 0 0 0.55rem;
+    font-size: clamp(1.45rem, 2vw, 1.8rem);
+    line-height: 1.15;
   }
 
   p {
     margin: 0;
     color: $zinc-300;
-    max-width: 34rem;
+    font-size: 0.95rem;
+    line-height: 1.55;
   }
 }
 
@@ -990,7 +954,7 @@ h2 {
 .brief-chat-form input {
   width: 100%;
   min-width: 0;
-  border: 1px solid $zinc-700;
+  border: 1px solid $zinc-500;
   border-radius: 0.6rem;
   background: $zinc-950;
   color: $zinc-50;
@@ -999,6 +963,7 @@ h2 {
 
   &::placeholder {
     color: $zinc-400;
+    opacity: 1;
   }
 
   &:focus {
@@ -1041,6 +1006,7 @@ h2 {
 
 .website-brief-shell {
   margin-bottom: 4.5rem;
+  min-width: 0;
 }
 
 .website-brief-form {
@@ -1091,6 +1057,8 @@ h2 {
   background: $zinc-900;
   border: 1px solid $zinc-800;
   border-radius: 1rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .brief-chat-heading {
@@ -1098,6 +1066,10 @@ h2 {
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
+
+  > div {
+    min-width: 0;
+  }
 
   h2 {
     margin: 0 0 0.25rem;
@@ -1118,7 +1090,7 @@ h2 {
 
 .brief-connected-banner {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.65rem;
   margin: 1.25rem 0 0;
   padding: 0.75rem 1rem;
@@ -1128,6 +1100,8 @@ h2 {
   color: #bbf7d0;
   font-size: 0.9rem;
   font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
 
   &[hidden] {
     display: none;
@@ -1136,8 +1110,15 @@ h2 {
   svg {
     width: 1.1rem;
     height: 1.1rem;
+    margin-top: 0.15rem;
     flex-shrink: 0;
     color: $success;
+  }
+
+  span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }
 
@@ -1152,15 +1133,19 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  min-width: 0;
 }
 
 .brief-message {
   max-width: 85%;
+  min-width: 0;
   padding: 0.7rem 0.9rem;
   border-radius: 0.65rem;
   font-size: 0.92rem;
   line-height: 1.45;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 
   strong {
     font-weight: 800;
@@ -1500,6 +1485,18 @@ h2 {
     }
   }
 
+  .toc-actions {
+    border-top-color: rgba($zinc-700, 0.6);
+
+    a {
+      color: $zinc-300;
+
+      &:hover {
+        color: $zinc-50;
+      }
+    }
+  }
+
   .faux-block {
     display: block;
     padding-bottom: 0.4em;
@@ -1657,12 +1654,12 @@ a.external::after {
 
   .studio-hero-heading,
   .studio-hero-body,
-  .studio-hero .hero-portrait-card {
+  .studio-hero .hero-tool-card {
     grid-column: 1;
     grid-row: auto;
   }
 
-  .studio-hero .hero-portrait-card {
+  .studio-hero .hero-tool-card {
     margin-top: 2rem;
   }
 }
@@ -1717,10 +1714,8 @@ a.external::after {
   }
 
   .free-tool-strip {
-    margin-bottom: 2rem;
-    padding: 1.5rem;
-    grid-template-columns: 1fr;
-    gap: 1.5rem;
+    padding: 1.4rem;
+    gap: 1.15rem;
   }
 
   .free-tool-form > div,

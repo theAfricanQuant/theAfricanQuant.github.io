@@ -17,15 +17,20 @@ toc: false
     </div>
     <p class="hero-proof">AI engineer · 20+ years in engineering · Data Science Instructor at WorldQuant University</p>
   </div>
-  <figure class="hero-portrait-card">
-    <div class="hero-portrait-stage">
-      <img src="img/Ricky_Macharm.png" alt="Ricky Macharm, founder of SisengAI" width="771" height="679" loading="eager">
+  <div class="hero-tool-card free-tool-strip" role="region" aria-label="Free Website Chatbot">
+    <div class="free-tool-copy">
+      <h2>Chat with a public website.</h2>
+      <p>Paste a public URL and ask questions answered from the public pages it can read. It is a live demo of the grounded chatbots I build for service businesses.</p>
     </div>
-    <figcaption class="hero-portrait-caption">
-      <strong>Ricky Macharm</strong>
-      <span>Founder · AI Engineer</span>
-    </figcaption>
-  </figure>
+    <form class="free-tool-form" action="free-website-brief.html" method="get" novalidate>
+      <label for="homepage-website-url">Website address</label>
+      <div>
+        <input id="homepage-website-url" name="url" type="text" inputmode="url" autocomplete="url" placeholder="yourwebsite.com" required>
+        <button type="submit" class="btn btn-primary">Try it free <span aria-hidden="true">→</span></button>
+      </div>
+      <small>Public pages only · free and separate from the SisengAI site chatbot</small>
+    </form>
+  </div>
 </section>
 
 <section class="workflow-ribbon" aria-label="How I work">
@@ -43,21 +48,6 @@ toc: false
     <strong>Hand it over cleanly</strong>
     <p>Tested with your team, documented, and yours to run.</p>
   </div>
-</section>
-
-<section class="free-tool-strip">
-  <div class="free-tool-copy">
-    <h2>Chat with any public website.</h2>
-    <p>Paste a public URL and ask questions answered directly from that site's own pages. It is a live demo of the grounded chatbots I build for service businesses.</p>
-  </div>
-  <form class="free-tool-form" action="free-website-brief.html" method="get" novalidate>
-    <label for="homepage-website-url">Website address</label>
-    <div>
-      <input id="homepage-website-url" name="url" type="text" inputmode="url" autocomplete="url" placeholder="yourwebsite.com" required>
-      <button type="submit" class="btn btn-primary">Try it free <span aria-hidden="true">→</span></button>
-    </div>
-    <small>Public pages only · free and separate from the SisengAI site chatbot</small>
-  </form>
 </section>
 <script>
 // Accept "sisengai.com" as readily as "https://www.sisengai.com": the browser's

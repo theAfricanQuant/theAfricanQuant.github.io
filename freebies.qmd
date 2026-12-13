@@ -18,8 +18,8 @@ toc: false
 
 ::: {.service-card .service-card-featured}
 <h3>Free Website Chatbot</h3>
-<p class="service-outcome">Paste any public website address and chat with it. The chatbot reads the site's public pages and answers from that content alone.</p>
-<ul><li>Public pages indexed in under two minutes</li><li>Answers grounded only in the site you provide</li><li>Session stays open for 24 hours</li></ul>
+<p class="service-outcome">Paste a public website address and chat with it. The chatbot crawls the public pages it can read and answers from that content alone.</p>
+<ul><li>Reads reachable public pages up to its crawl limit</li><li>Answers grounded only in the site you provide</li><li>Session stays open for 24 hours</li></ul>
 <a href="free-website-brief.qmd" class="service-link">Try the website chatbot <span aria-hidden="true">→</span></a>
 :::
 
@@ -46,7 +46,7 @@ toc: false
 
 ::: {.service-card}
 <h3>More free tools on the way</h3>
-<p class="service-outcome">A small library of templates, checklists, and single-purpose automations you can use without hiring anyone.</p>
+<p class="service-outcome">A free resource library is in the works — templates, checklists, and small automations you can use without hiring anyone.</p>
 <ul><li>Automation opportunity checklist</li><li>Prompt templates for common business tasks</li><li>Plain-language AI guides</li></ul>
 <span class="service-link">Watch this space <span aria-hidden="true">→</span></span>
 :::

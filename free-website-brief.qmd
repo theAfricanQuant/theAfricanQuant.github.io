@@ -7,9 +7,9 @@ toc: false
 
 ```{=html}
 <section class="website-brief-hero">
-  <h1>Chat with any public website.</h1>
-  <p class="hero-subtitle">Drop in a public website address. The chatbot reads the site's public pages and answers your questions from that content alone, with no sign-up and nothing to install.</p>
-  <div class="brief-boundary"><span>Reads public pages</span><span>·</span><span>No login areas</span><span>·</span><span>Session clears after 24 hours</span></div>
+  <h1>Chat with a public website.</h1>
+  <p class="hero-subtitle">Drop in a public website address. The chatbot reads the public pages it can reach (up to its page limit) and answers your questions from that content alone, with no sign-up and nothing to install.</p>
+  <div class="brief-boundary"><span>Reads reachable public pages</span><span>·</span><span>No login areas</span><span>·</span><span>Session clears after 24 hours</span></div>
 </section>
 
 <div class="website-brief-shell">
@@ -31,7 +31,7 @@ toc: false
       </span>
       <span class="brief-wait-copy">
         <strong id="website-brief-stage">Looking up the address…</strong>
-        <span id="website-brief-elapsed" class="brief-wait-note">usually 30 to 60 seconds</span>
+        <span id="website-brief-elapsed" class="brief-wait-note">usually takes a moment while readable pages are indexed</span>
       </span>
       <span class="brief-wait-bar" aria-hidden="true"></span>
     </div>
@@ -101,7 +101,7 @@ toc: false
     waitPanel.hidden = false;
     const started = Date.now();
     stageText.textContent = STAGES[0][1];
-    elapsedNote.textContent = "usually 30 to 60 seconds";
+    elapsedNote.textContent = "usually takes a moment while readable pages are indexed";
     clearInterval(waitTimer);
     waitTimer = setInterval(() => {
       const elapsed = Date.now() - started;
